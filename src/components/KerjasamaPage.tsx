@@ -220,7 +220,7 @@ export function KerjasamaPage({
           {/* Section Header */}
           <div className="px-2 md:px-4 flex flex-col lg:flex-row lg:items-end justify-between gap-5">
             <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+              <div className="flex flex-wrap items-center gap-2 text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
                 <span>{configuredSheetLabel}</span>
                 {dataset?.title && (
                   <>
@@ -267,7 +267,7 @@ export function KerjasamaPage({
               <div className="flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-white border border-[#C9A45A]/30 w-full lg:max-w-md">
                 <Icon
                   icon="mdi:magnify"
-                  className="w-4 h-4 text-[#8F6D26] shrink-0"
+                  className="w-4 h-4 text-[#785819] shrink-0"
                 />
                 <input
                   type="search"
@@ -320,7 +320,7 @@ export function KerjasamaPage({
                     setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))
                   }
                   title="Balikkan arah pengurutan"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F6F3EC] hover:bg-[#EAE3D2] text-[#8F6D26] border border-[#C9A45A]/35 text-xs transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F6F3EC] hover:bg-[#EAE3D2] text-[#785819] border border-[#C9A45A]/35 text-xs transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <ArrowUpDown className="w-3.5 h-3.5" />
                   <span>{sortDirectionLabel}</span>
@@ -501,7 +501,7 @@ export function KerjasamaPage({
                             <td className="py-4 px-4 text-sm text-[#3E544B] leading-relaxed border-r border-[#C9A45A]/15 align-top">
                               {item.perihal || '—'}
                             </td>
-                            <td className="py-4 px-4 text-xs font-medium uppercase tracking-wider text-[#8F6D26] border-r border-[#C9A45A]/15 align-top whitespace-nowrap">
+                            <td className="py-4 px-4 text-xs font-medium uppercase tracking-wider text-[#785819] border-r border-[#C9A45A]/15 align-top whitespace-nowrap">
                               {item.jenis || '—'}
                             </td>
                             <td className="py-3.5 px-4 text-center align-top">
@@ -544,7 +544,7 @@ export function KerjasamaPage({
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex flex-col gap-1 min-w-0">
-                          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-[#8F6D26] tabular-nums">
+                          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-[#785819] tabular-nums">
                             <span>#{idx + 1}</span>
                             {item.jenis && (
                               <>
@@ -580,7 +580,7 @@ export function KerjasamaPage({
 
                       <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[#C9A45A]/20 text-xs tabular-nums">
                         <div>
-                          <span className="block text-[11px] text-[#8F6D26]">
+                          <span className="block text-[11px] text-[#785819]">
                             Mulai
                           </span>
                           <span className="text-[#164234]">
@@ -588,7 +588,7 @@ export function KerjasamaPage({
                           </span>
                         </div>
                         <div>
-                          <span className="block text-[11px] text-[#8F6D26]">
+                          <span className="block text-[11px] text-[#785819]">
                             Selesai
                           </span>
                           <span className="text-[#164234]">

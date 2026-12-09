@@ -11,6 +11,7 @@ import {
 import { PageHero } from './PageHero';
 import { Footer } from './Footer';
 import { EditorialNewsCard } from './EditorialNewsCard';
+import { SiteSettings } from '../types/cms';
 
 const ITEMS_PER_PAGE = 6;
 
@@ -35,6 +36,7 @@ function getPageNumbers(currentPage: number, totalPages: number): (number | 'ell
 interface AllNewsPageProps {
   articles?: NewsArticle[];
   categories?: string[];
+  settings?: SiteSettings;
   onBackHome: () => void;
   onSelectArticle: (articleId: string) => void;
   onNavigateSection: (target: 'top' | 'who-we-are' | 'news-updates' | 'lokasi-p2b') => void;
@@ -43,6 +45,7 @@ interface AllNewsPageProps {
 export function AllNewsPage({
   articles = allNewsArticles,
   categories: customCategories,
+  settings,
   onBackHome,
   onSelectArticle,
   onNavigateSection,
@@ -121,6 +124,7 @@ export function AllNewsPage({
         eyebrow="Arsip Berita Resmi · P2B UIN Salatiga"
         title="Semua Berita & Update"
         subtitle="Kumpulan lengkap rilis kegiatan, pengembangan fasilitas, inovasi layanan komersial, serta program kemitraan Pusat Pengembangan Bisnis UIN Salatiga."
+        imageSrc={settings?.page_berita_image?.trim() || undefined}
         cornerLabel="Beranda Utama"
         cornerActionLabel="Kembali ke Beranda"
         cornerHref="#top"

@@ -8,6 +8,7 @@
     url("https://db.onlinewebfonts.com/t/a64ff11d2c24584c767f6257e880dc65.woff")format("woff"),
     url("https://db.onlinewebfonts.com/t/a64ff11d2c24584c767f6257e880dc65.ttf")format("truetype"),
     url("https://db.onlinewebfonts.com/t/a64ff11d2c24584c767f6257e880dc65.svg#Helvetica Regular")format("svg");
+    font-display: swap;
 }
 
 @theme {
@@ -175,7 +176,7 @@ body {
   font-size: 12px;
   line-height: 18px;
   letter-spacing: 0.02em;
-  color: #8f6d26;
+  color: #785819;
 }
 
 .nup-card__link {

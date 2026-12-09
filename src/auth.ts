@@ -1,12 +1,15 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { betterAuth } from 'better-auth';
+import { createAuthMiddleware, isAPIError } from 'better-auth/api';
 import { getMigrations } from 'better-auth/db/migration';
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { admin, bearer, username } from 'better-auth/plugins';
 import type { RowDataPacket } from 'mysql2/promise';
 import { pool } from './db/pool.ts';
 import { cmsAc, cmsRoles, normalizeCmsRole } from './lib/authRoles.ts';
+import { extractClientIpFromHeaders, logLoginAttempt } from './lib/loginAudit.ts';
+import { logActivity } from './lib/activityAudit.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const RUNTIME_AUTH_SECRET = crypto.randomBytes(32).toString('hex');
@@ -116,6 +119,139 @@ export const auth = betterAuth({
     }),
     bearer(),
   ],
+  hooks: {
+    after: createAuthMiddleware(async (ctx) => {
+      const headerSource = ctx.headers || ctx.request?.headers;
+      const ipAddress = extractClientIpFromHeaders(headerSource);
+      const userAgent = headerSource?.get('user-agent') || '';
+      const returned = ctx.context.returned as unknown;
+
+      if (ctx.path === '/sign-in/username' || ctx.path === '/sign-in/email') {
+        const body = (ctx.body || {}) as Record<string, unknown>;
+        const rawIdentifier =
+          ctx.path === '/sign-in/email'
+            ? String(body.email || body.username || '')
+            : String(body.username || body.email || '');
+        const identifier =
+          rawIdentifier.trim().toLowerCase().slice(0, 191) || '(kosong)';
+        const authMethod = ctx.path === '/sign-in/email' ? 'email' : 'username';
+
+        if (isAPIError(returned) || returned instanceof Error) {
+          const errBody =
+            isAPIError(returned) &&
+            returned.body &&
+            typeof returned.body === 'object'
+              ? (returned.body as Record<string, unknown>)
+              : null;
+          const errCode = String(errBody?.code || '');
+          const errMsg = String(
+            errBody?.message || returned.message || 'Autentikasi ditolak'
+          );
+          let reason = errMsg;
+          if (/banned/i.test(errCode) || /banned/i.test(errMsg)) {
+            reason = 'Akun sedang dinonaktifkan (banned)';
+          } else if (/invalid/i.test(errCode) || /invalid/i.test(errMsg)) {
+            reason = 'Username/email atau password tidak sesuai';
+          }
+          await logLoginAttempt({
+            identifier,
+            status: 'failed',
+            authMethod,
+            reason,
+            ipAddress,
+            userAgent,
+          });
+          await logActivity({
+            userId: null,
+            username: identifier,
+            role: 'unknown',
+            actionType: 'LOGIN_FAILED',
+            description: `Percobaan login gagal via ${authMethod} (${identifier}): ${reason}`,
+            ipAddress,
+            userAgent,
+          });
+          return;
+        }
+
+        const newSessionUser = (
+          ctx.context as {
+            newSession?: {
+              user?: { id?: string; username?: string; email?: string; role?: string };
+            };
+          }
+        )?.newSession?.user;
+
+        const retUser =
+          returned && typeof returned === 'object' && 'user' in returned
+            ? (
+                returned as {
+                  user?: { id?: string; username?: string; email?: string; role?: string };
+                }
+              ).user
+            : newSessionUser;
+
+        if (retUser) {
+          const loggedIdentifier = String(
+            retUser.username || retUser.email || identifier
+          );
+          await logLoginAttempt({
+            identifier: loggedIdentifier,
+            userId: retUser.id ? String(retUser.id) : null,
+            status: 'success',
+            authMethod,
+            reason: 'Login berhasil',
+            ipAddress,
+            userAgent,
+          });
+          await logActivity({
+            userId: retUser.id ? String(retUser.id) : null,
+            username: loggedIdentifier,
+            role: normalizeCmsRole(retUser.role),
+            actionType: 'LOGIN',
+            description: `Login berhasil ke CMS melalui ${authMethod} (${loggedIdentifier})`,
+            ipAddress,
+            userAgent,
+          });
+        }
+        return;
+      }
+
+      const adminActionMap: Record<string, string> = {
+        '/admin/create-user': 'Menambahkan akun pengguna CMS baru',
+        '/admin/set-role': 'Mengubah peran (role) pengguna CMS',
+        '/admin/ban-user': 'Menonaktifkan (ban) akun pengguna CMS',
+        '/admin/unban-user': 'Mengaktifkan kembali akun pengguna CMS',
+        '/admin/remove-user': 'Menghapus akun pengguna CMS',
+        '/admin/set-user-password': 'Mengatur ulang password pengguna CMS',
+      };
+
+      const adminActionDesc = adminActionMap[ctx.path];
+      if (adminActionDesc && !isAPIError(returned) && !(returned instanceof Error)) {
+        const actor = (
+          ctx.context as {
+            session?: {
+              user?: { id?: string; username?: string; email?: string; role?: string };
+            };
+          }
+        )?.session?.user;
+        const body = (ctx.body || {}) as Record<string, unknown>;
+        const targetLabel = String(
+          body.username || body.email || body.userId || ''
+        ).trim();
+        await logActivity({
+          userId: actor?.id ? String(actor.id) : null,
+          username: String(actor?.username || actor?.email || 'Super Admin'),
+          role: normalizeCmsRole(actor?.role || 'super_admin'),
+          actionType: 'MANAGE_USERS',
+          description: targetLabel
+            ? `${adminActionDesc} (${targetLabel})`
+            : adminActionDesc,
+          ipAddress,
+          userAgent,
+        });
+      }
+    }),
+  },
   advanced: {
     trustedProxyHeaders: true,
     cookiePrefix: 'p2b_ba',

@@ -43,7 +43,7 @@ export function NewsSection({
         {/* Header & Direct All News CTA */}
         <div className="px-3 md:px-6 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
           <div className="flex flex-col gap-2">
-            <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+            <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
               {eyebrow.trim() || 'Berita & Informasi Terbaru'}
             </span>
             <ScrollWordTitle

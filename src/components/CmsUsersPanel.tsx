@@ -542,6 +542,7 @@ export function CmsUsersPanel({ currentUser, onNotify }: CmsUsersPanelProps) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+
                     <select
                       aria-label={`Ubah peran untuk ${item.name}`}
                       disabled={isSelf || isBusy}

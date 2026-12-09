@@ -62,7 +62,7 @@ export function BottomRightCorner({
         <span className="text-[16px] md:text-[20px] font-normal text-[#164234]">
           {label}
         </span>
-        <div className="flex items-center gap-1 text-[#8F6D26] group-hover:text-[#164234] transition-colors">
+        <div className="flex items-center gap-1 text-[#785819] group-hover:text-[#164234] transition-colors">
           <span className="text-[12px] md:text-[15px] font-normal">{actionLabel}</span>
           <Icon icon="mdi:chevron-right" className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
         </div>

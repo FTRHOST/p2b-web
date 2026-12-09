@@ -102,3 +102,32 @@ export function applyPageSeo(payload: SeoPayload): void {
     script.remove();
   }
 }
+
+export const DEFAULT_FAVICON_URL =
+  'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png';
+
+export function applySiteFavicon(rawUrl?: string): void {
+  const candidate = (rawUrl || '').trim();
+  const safeHref =
+    candidate && (/^https?:\/\//i.test(candidate) || candidate.startsWith('/'))
+      ? candidate
+      : DEFAULT_FAVICON_URL;
+
+  upsertLink('icon', safeHref);
+  upsertLink('shortcut icon', safeHref);
+  upsertLink('apple-touch-icon', safeHref);
+}
+
+export function applyGoogleSiteVerification(rawToken?: string): void {
+  const clean = (rawToken || '')
+    .trim()
+    .replace(/^google-site-verification=/i, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+
+  if (clean) {
+    upsertMeta('name', 'google-site-verification', clean);
+  } else {
+    removeMeta('name', 'google-site-verification');
+  }
+}
+

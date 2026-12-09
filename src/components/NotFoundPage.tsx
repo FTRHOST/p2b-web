@@ -25,7 +25,10 @@ export function NotFoundPage({
   onNavigateSection,
 }: NotFoundPageProps) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const resolvedImage = settings?.hero_image_url?.trim() || DEFAULT_HERO_IMAGE;
+  const resolvedImage =
+    settings?.page_404_image?.trim() ||
+    settings?.hero_image_url?.trim() ||
+    DEFAULT_HERO_IMAGE;
   const bgFailed = failedUrl === resolvedImage;
 
   return (

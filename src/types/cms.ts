@@ -9,10 +9,25 @@ export type {
 export type { TarifItem } from '../data/tarifDefaults';
 export type { CmsPermission, CmsRoleKey } from '../lib/authRoles';
 
+export interface DeveloperMember {
+  id: string;
+  nama: string;
+  divisi: string;
+  prodi: string;
+  fakultas: string;
+}
+
 export interface SiteSettings {
   hero_title?: string;
   hero_subtitle?: string;
   hero_image_url?: string;
+  header_logo_url?: string;
+  site_favicon_url?: string;
+  site_og_image_url?: string;
+  google_site_verification?: string;
+  page_berita_image?: string;
+  page_404_image?: string;
+  page_login_image?: string;
   about_heading?: string;
   about_p1?: string;
   about_p2?: string;
@@ -20,6 +35,16 @@ export interface SiteSettings {
   contact_whatsapp?: string;
   contact_email?: string;
   location_address?: string;
+  location_maps_url?: string;
+  footer_description?: string;
+  footer_copyright?: string;
+  footer_social_url?: string;
+  footer_tiktok_url?: string;
+  footer_marquee_text?: string;
+  footer_developers_label?: string;
+  footer_developers_subtitle?: string;
+  footer_developers_json?: string;
+  page_visimisi_visi_text?: string;
   page_kerjasama_eyebrow?: string;
   page_kerjasama_title?: string;
   page_kerjasama_subtitle?: string;
@@ -48,7 +73,139 @@ export interface SiteSettings {
   tarif_jurnal_title?: string;
   tarif_jurnal_doc_number?: string;
   tarif_jurnal_description?: string;
+  header_cta_label?: string;
+  header_cta_action?: string;
+  header_cta_target?: string;
   [key: string]: string | undefined;
+}
+
+export interface SqlBackupTableInfo {
+  name: string;
+  rows: number;
+  dataBytes: number;
+  indexBytes: number;
+  isMediaTable: boolean;
+  isAuthTable: boolean;
+}
+
+export interface SqlBackupInfoResponse {
+  ok: boolean;
+  databaseName: string;
+  canIncludeAuth: boolean;
+  totalRows: number;
+  totalBytes: number;
+  tables: SqlBackupTableInfo[];
+}
+
+export interface LoginAuditLogItem {
+  id: number;
+  identifier: string;
+  userId: string | null;
+  status: 'success' | 'failed';
+  authMethod: string;
+  reason: string;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+}
+
+export interface LoginAuditSummary {
+  totalAttempts24h: number;
+  success24h: number;
+  failed24h: number;
+  rateLimited24h: number;
+  suspiciousIps: Array<{
+    ipAddress: string;
+    failedCount: number;
+    lastAttemptAt: string;
+  }>;
+}
+
+export interface ActivityLogItem {
+  id: number;
+  userId: string | null;
+  username: string;
+  role: string;
+  actionType: string;
+  description: string;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string;
+}
+
+export interface ActivityLogSummary {
+  total24h: number;
+  actionCounts: Record<string, number>;
+  recentCount: number;
+}
+
+export interface ApiRequestLogItem {
+  id: number;
+  method: string;
+  path: string;
+  queryString: string;
+  statusCode: number;
+  outcome: 'success' | 'failed';
+  durationMs: number;
+  ipAddress: string;
+  userAgent: string;
+  userId: string | null;
+  username: string | null;
+  isSuspicious: boolean;
+  suspicionReason: string;
+  createdAt: string;
+}
+
+export interface ApiSuspiciousIpSummary {
+  ipAddress: string;
+  totalRequests: number;
+  failedCount: number;
+  suspiciousCount: number;
+  lastRequestAt: string;
+}
+
+export interface ApiEndpointStat {
+  method: string;
+  path: string;
+  totalCount: number;
+  successCount: number;
+  failedCount: number;
+  avgDurationMs: number;
+  lastStatusCode: number;
+  lastSeenAt: string;
+  prevCount?: number;
+  trendPercent?: number | null;
+  sharePercent?: number;
+}
+
+export interface ApiHourlyTrendPoint {
+  hourIso: string;
+  hourLabel: string;
+  totalCount: number;
+  successCount: number;
+  failedCount: number;
+  suspiciousCount: number;
+}
+
+export interface ApiRequestSummary {
+  totalAllTime: number;
+  total24h: number;
+  prev24hTotal: number;
+  trendDeltaPercent: number | null;
+  success24h: number;
+  failed24h: number;
+  clientError24h: number;
+  serverError24h: number;
+  rateLimited24h: number;
+  unauthorized24h: number;
+  suspicious24h: number;
+  successRate24h: number;
+  avgDurationMs24h: number;
+  suspiciousIps: ApiSuspiciousIpSummary[];
+  topFailedEndpoints: ApiEndpointStat[];
+  topEndpoints: ApiEndpointStat[];
+  topEndpoints7d: ApiEndpointStat[];
+  hourlyTrend24h: ApiHourlyTrendPoint[];
 }
 
 export interface CmsNavItem {

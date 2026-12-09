@@ -103,6 +103,10 @@ export function Hero({
             <img
               src={resolvedImage}
               alt="Auditorium Student Centre UIN Salatiga"
+              width={1536}
+              height={864}
+              fetchPriority="high"
+              decoding="sync"
               referrerPolicy="no-referrer"
               onError={() => setFailedUrl(resolvedImage)}
               className="w-full h-full object-cover object-[65%] lg:object-center"

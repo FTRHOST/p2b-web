@@ -57,6 +57,8 @@ export function LogoMarqueeSection({
             <img
               src={item.logoUrl}
               alt={ariaHidden ? '' : `${item.name} logo`}
+              width={140}
+              height={44}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"

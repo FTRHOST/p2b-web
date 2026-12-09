@@ -97,6 +97,10 @@ export function PageHero({
             ref={imgRef}
             src={imageSrc}
             alt={imageAlt}
+            width={1536}
+            height={864}
+            fetchPriority="high"
+            decoding="sync"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className="absolute inset-0 w-full h-full object-cover z-0 will-change-transform"
@@ -166,7 +170,7 @@ export function PageHero({
             <span className="text-[15px] md:text-[19px] font-normal text-[#164234] whitespace-nowrap">
               {cornerLabel}
             </span>
-            <div className="flex items-center gap-1 text-[#8F6D26] group-hover:text-[#164234] transition-colors">
+            <div className="flex items-center gap-1 text-[#785819] group-hover:text-[#164234] transition-colors">
               <span className="text-[12px] md:text-[14px] font-normal whitespace-nowrap">
                 {cornerActionLabel}
               </span>

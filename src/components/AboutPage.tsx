@@ -106,7 +106,7 @@ export function AboutPage({
               opacityClassName="opacity-[0.14] group-hover:opacity-[0.22]"
             />
             <div className="relative z-10 flex flex-col gap-2 max-w-4xl">
-              <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+              <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
                 Profil Kelembagaan · PTN BLU
               </span>
               <ScrollWordTitle
@@ -179,7 +179,7 @@ export function AboutPage({
           {/* Governance & Ecosystem Values */}
           <section className="flex flex-col gap-6">
             <div className="px-3 md:px-6 flex flex-col gap-1.5">
-              <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+              <span className="text-xs uppercase tracking-wider text-[#785819]">
                 Prinsip &amp; Tata Kelola
               </span>
               <ScrollWordTitle
@@ -213,7 +213,7 @@ export function AboutPage({
                     <div className="w-12 h-12 flex items-center justify-center transition-transform duration-300 group-hover:scale-105">
                       <GovernanceEmblem variant={item.emblem} />
                     </div>
-                    <span className="text-xs font-normal tracking-[0.18em] text-[#8F6D26]/80 tabular-nums pt-1">
+                    <span className="text-xs font-normal tracking-[0.18em] text-[#785819]/80 tabular-nums pt-1">
                       {item.number}
                     </span>
                   </div>
@@ -250,7 +250,7 @@ export function AboutPage({
                           className="w-4 h-4 transition-transform duration-300 group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5"
                         />
                       </span>
-                      <span className="text-xs font-medium tracking-wide text-[#8F6D26] opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300">
+                      <span className="text-xs font-medium tracking-wide text-[#785819] opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300">
                         Visi &amp; Misi P2B
                       </span>
                     </a>

@@ -9,6 +9,8 @@ import {
 } from '../lib/authClient';
 
 interface CmsLoginPageProps {
+  logoUrl?: string;
+  heroImageUrl?: string;
   onLoginSuccess: (user: CmsUser, token: string) => void;
   onBackHome: () => void;
 }
@@ -17,7 +19,14 @@ const LOGO_URL = 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2026/
 const HERO_BG_URL =
   'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2026/11/Auditorium-Student-Centre-di-Salatiga.png';
 
-export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) {
+export function CmsLoginPage({
+  logoUrl,
+  heroImageUrl,
+  onLoginSuccess,
+  onBackHome,
+}: CmsLoginPageProps) {
+  const resolvedLogoUrl = logoUrl?.trim() || LOGO_URL;
+  const resolvedHeroBgUrl = heroImageUrl?.trim() || HERO_BG_URL;
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -195,7 +204,7 @@ export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) 
 
         {!bgFailed && (
           <img
-            src={HERO_BG_URL}
+            src={resolvedHeroBgUrl}
             alt="Auditorium Student Centre UIN Salatiga"
             referrerPolicy="no-referrer"
             onError={() => setBgFailed(true)}
@@ -216,7 +225,7 @@ export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) 
           >
             {!logoFailed ? (
               <img
-                src={LOGO_URL}
+                src={resolvedLogoUrl}
                 alt="Logo Pusat Pengembangan Bisnis UIN Salatiga"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoFailed(true)}
@@ -252,7 +261,7 @@ export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) 
             ) : needsSetup ? (
               <>
                 <div className="flex flex-col gap-2 mb-6 text-center">
-                  <span className="text-xs uppercase tracking-[0.16em] text-[#8F6D26]">
+                  <span className="text-xs uppercase tracking-[0.16em] text-[#785819]">
                     Aktivasi Awal · Better Auth
                   </span>
                   <h1 className="text-2xl sm:text-3xl font-normal text-[#164234] tracking-tight">
@@ -355,7 +364,7 @@ export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) 
             ) : (
               <>
                 <div className="flex flex-col gap-2 mb-6 text-center">
-                  <span className="text-xs uppercase tracking-[0.16em] text-[#8F6D26]">
+                  <span className="text-xs uppercase tracking-[0.16em] text-[#785819]">
                     CMS P2B · UIN Salatiga
                   </span>
                   <h1 className="text-2xl sm:text-3xl font-normal text-[#164234] tracking-tight">
@@ -479,7 +488,7 @@ export function CmsLoginPage({ onLoginSuccess, onBackHome }: CmsLoginPageProps) 
             <span className="text-[15px] md:text-[19px] font-normal text-[#164234] whitespace-nowrap">
               Website Utama
             </span>
-            <div className="flex items-center gap-1 text-[#8F6D26] group-hover:text-[#164234] transition-colors">
+            <div className="flex items-center gap-1 text-[#785819] group-hover:text-[#164234] transition-colors">
               <span className="text-[12px] md:text-[14px] font-normal whitespace-nowrap">
                 Kembali ke Beranda
               </span>

@@ -74,7 +74,11 @@ export function NewsDetailPage({
         eyebrow={`${article.category} · ${article.date}`}
         title={article.title}
         subtitle={article.excerpt}
-        imageSrc={article.isLogoPlaceholder ? undefined : article.image}
+        imageSrc={
+          article.isLogoPlaceholder
+            ? settings?.page_berita_image?.trim() || undefined
+            : article.image
+        }
         imageAlt={article.title}
         cornerLabel="Arsip Berita"
         cornerActionLabel="Semua Berita"
@@ -110,7 +114,7 @@ export function NewsDetailPage({
                 >
                   {linkCopied ? (
                     <>
-                      <Icon icon="mdi:check" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                      <Icon icon="mdi:check" className="w-3.5 h-3.5 text-[#785819]" />
                       <span>Tautan Disalin</span>
                     </>
                   ) : (
@@ -123,7 +127,7 @@ export function NewsDetailPage({
               </div>
 
               <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm text-[#3E544B]">
-                <span className="inline-flex items-center gap-1.5 text-[#8F6D26]">
+                <span className="inline-flex items-center gap-1.5 text-[#785819]">
                   <Icon icon="mdi:tag-outline" className="w-3.5 h-3.5" />
                   <span>{article.category}</span>
                 </span>

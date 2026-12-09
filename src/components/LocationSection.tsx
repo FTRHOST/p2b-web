@@ -1,7 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
-import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import type * as LeafletNS from 'leaflet';
 import { motion } from 'motion/react';
 import { SiteSettings } from '../types/cms';
 import {
@@ -26,8 +25,9 @@ export function LocationSection({
   sectionId = 'lokasi-p2b',
 }: LocationSectionProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const markerRef = useRef<L.Marker | null>(null);
+  const mapInstanceRef = useRef<LeafletNS.Map | null>(null);
+  const markerRef = useRef<LeafletNS.Marker | null>(null);
+  const [shouldLoadMap, setShouldLoadMap] = useState(false);
 
   const parsedLat = Number(blockConfig?.lat?.trim() || settings?.location_lat);
   const parsedLng = Number(blockConfig?.lng?.trim() || settings?.location_lng);
@@ -60,74 +60,111 @@ export function LocationSection({
     'P2B UIN Salatiga, Gedung Auditorium & Student Center Prof. Dr. H. Achmadi, Jl. Lingkar Selatan Km. 02, Pulutan, Sidorejo, Kota Salatiga, Jawa Tengah 50716.';
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
-
-    const map = L.map(mapContainerRef.current, {
-      center: coords,
-      zoom: DEFAULT_ZOOM,
-      zoomControl: false,
-      scrollWheelZoom: false,
-    });
-
-    const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap contributors',
-      maxZoom: 19,
-    });
-
-    let switchedToFallback = false;
-    osmLayer.on('tileerror', () => {
-      if (switchedToFallback) return;
-      switchedToFallback = true;
-      map.removeLayer(osmLayer);
-      L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-        {
-          attribution: '&copy; Esri &mdash; OpenStreetMap contributors',
-          maxZoom: 19,
+    const el = mapContainerRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setShouldLoadMap(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setShouldLoadMap(true);
+          observer.disconnect();
         }
-      ).addTo(map);
-    });
+      },
+      { rootMargin: '400px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-    osmLayer.addTo(map);
+  useEffect(() => {
+    if (!shouldLoadMap || !mapContainerRef.current || mapInstanceRef.current) return;
+    let cancelled = false;
 
-    const customIcon = L.divIcon({
-      className: 'bg-transparent border-0',
-      iconSize: [44, 52],
-      iconAnchor: [22, 50],
-      popupAnchor: [0, -46],
-      html: `
-        <div class="relative flex flex-col items-center">
-          <div class="w-11 h-11 rounded-full bg-[#164234] border-2 border-[#F4D993] shadow-lg flex items-center justify-center">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="#F4D993" aria-hidden="true">
-              <path d="M12 6.5A2.5 2.5 0 0 1 14.5 9a2.5 2.5 0 0 1-2.5 2.5A2.5 2.5 0 0 1 9.5 9A2.5 2.5 0 0 1 12 6.5M12 2a7 7 0 0 1 7 7c0 5.25-7 13-7 13S5 14.25 5 9a7 7 0 0 1 7-7m0 2a5 5 0 0 0-5 5c0 1 0 3 5 9.71C17 12 17 10 17 9a5 5 0 0 0-5-5" />
-            </svg>
+    void (async () => {
+      const [{ default: L }] = await Promise.all([
+        import('leaflet'),
+        import('leaflet/dist/leaflet.css'),
+      ]);
+      if (cancelled || !mapContainerRef.current || mapInstanceRef.current) return;
+
+      const map = L.map(mapContainerRef.current, {
+        center: coords,
+        zoom: DEFAULT_ZOOM,
+        zoomControl: false,
+        scrollWheelZoom: false,
+      });
+
+      const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19,
+      });
+
+      let switchedToFallback = false;
+      osmLayer.on('tileerror', () => {
+        if (switchedToFallback) return;
+        switchedToFallback = true;
+        map.removeLayer(osmLayer);
+        L.tileLayer(
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+          {
+            attribution: '&copy; Esri &mdash; OpenStreetMap contributors',
+            maxZoom: 19,
+          }
+        ).addTo(map);
+      });
+
+      osmLayer.addTo(map);
+
+      const customIcon = L.divIcon({
+        className: 'bg-transparent border-0',
+        iconSize: [44, 52],
+        iconAnchor: [22, 50],
+        popupAnchor: [0, -46],
+        html: `
+          <div class="relative flex flex-col items-center">
+            <div class="w-11 h-11 rounded-full bg-[#164234] border-2 border-[#F4D993] shadow-lg flex items-center justify-center">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="#F4D993" aria-hidden="true">
+                <path d="M12 6.5A2.5 2.5 0 0 1 14.5 9a2.5 2.5 0 0 1-2.5 2.5A2.5 2.5 0 0 1 9.5 9A2.5 2.5 0 0 1 12 6.5M12 2a7 7 0 0 1 7 7c0 5.25-7 13-7 13S5 14.25 5 9a7 7 0 0 1 7-7m0 2a5 5 0 0 0-5 5c0 1 0 3 5 9.71C17 12 17 10 17 9a5 5 0 0 0-5-5" />
+              </svg>
+            </div>
+            <div class="w-2.5 h-2.5 -mt-1.5 rotate-45 bg-[#164234] border-r border-b border-[#F4D993]"></div>
           </div>
-          <div class="w-2.5 h-2.5 -mt-1.5 rotate-45 bg-[#164234] border-r border-b border-[#F4D993]"></div>
-        </div>
-      `,
-    });
+        `,
+      });
 
-    const esc = (s: string) =>
-      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const buildPopupHtml = () =>
-      `<div class="font-sans text-[#164234] px-1 py-0.5 max-w-[240px]">
-        <div class="font-medium text-sm">P2B UIN Salatiga</div>
-        <div class="text-xs text-[#3E544B] mt-1 leading-relaxed">${esc(resolvedAddress)}</div>
-        <div class="text-[11px] text-[#8F6D26] mt-1.5">${esc(resolvedPhone)} · ${esc(resolvedEmail)}</div>
-      </div>`;
+      const esc = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const buildPopupHtml = () =>
+        `<div class="font-sans text-[#164234] px-1 py-0.5 max-w-[240px]">
+          <div class="font-medium text-sm">P2B UIN Salatiga</div>
+          <div class="text-xs text-[#3E544B] mt-1 leading-relaxed">${esc(resolvedAddress)}</div>
+          <div class="text-[11px] text-[#785819] mt-1.5">${esc(resolvedPhone)} · ${esc(resolvedEmail)}</div>
+        </div>`;
 
-    const marker = L.marker(coords, { icon: customIcon }).addTo(map);
-    marker.bindPopup(buildPopupHtml());
+      const marker = L.marker(coords, {
+        icon: customIcon,
+        title: 'Lokasi Resmi P2B UIN Salatiga',
+        alt: 'Pin Lokasi P2B UIN Salatiga',
+      }).addTo(map);
+      marker.getElement()?.setAttribute('aria-label', 'Lokasi Resmi P2B UIN Salatiga');
+      marker.bindPopup(buildPopupHtml());
 
-    mapInstanceRef.current = map;
-    markerRef.current = marker;
+      mapInstanceRef.current = map;
+      markerRef.current = marker;
+    })();
 
     return () => {
-      map.remove();
-      mapInstanceRef.current = null;
+      cancelled = true;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
+        mapInstanceRef.current = null;
+      }
       markerRef.current = null;
     };
-  }, []);
+  }, [shouldLoadMap]);
 
   useEffect(() => {
     if (!mapInstanceRef.current || !markerRef.current) return;
@@ -139,7 +176,7 @@ export function LocationSection({
       `<div class="font-sans text-[#164234] px-1 py-0.5 max-w-[240px]">
         <div class="font-medium text-sm">P2B UIN Salatiga</div>
         <div class="text-xs text-[#3E544B] mt-1 leading-relaxed">${esc(resolvedAddress)}</div>
-        <div class="text-[11px] text-[#8F6D26] mt-1.5">${esc(resolvedPhone)} · ${esc(resolvedEmail)}</div>
+        <div class="text-[11px] text-[#785819] mt-1.5">${esc(resolvedPhone)} · ${esc(resolvedEmail)}</div>
       </div>`
     );
   }, [coords[0], coords[1], resolvedAddress, resolvedPhone, resolvedEmail]);
@@ -167,7 +204,7 @@ export function LocationSection({
         {/* Header Row */}
         <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4 md:gap-12">
           <div className="flex flex-col gap-2">
-            <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+            <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
               {blockConfig?.eyebrow?.trim() ||
                 settings?.location_eyebrow?.trim() ||
                 'Lokasi Resmi'}
@@ -241,7 +278,7 @@ export function LocationSection({
 
           {/* Desktop Frosted Glass Address & Contact Card (Top-Left) */}
           <div className="hidden sm:flex absolute top-5 left-5 md:top-7 md:left-7 z-[500] max-w-sm rounded-3xl bg-[#FAF8F3]/55 backdrop-blur-xl backdrop-saturate-150 border border-white/70 ring-1 ring-[#C9A45A]/25 p-5 flex-col gap-2.5 shadow-[0_12px_32px_rgba(11,38,29,0.12)]">
-            <span className="text-[11px] text-[#8F6D26] uppercase tracking-wider">
+            <span className="text-[11px] text-[#785819] uppercase tracking-wider">
               {blockConfig?.cardLabel?.trim() ||
                 settings?.location_card_label?.trim() ||
                 'Alamat Kantor P2B'}
@@ -263,25 +300,25 @@ export function LocationSection({
             <div className="pt-2 border-t border-[#164234]/12 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#164234]">
               <a
                 href={resolvedPhoneHref}
-                className="inline-flex items-center gap-1.5 hover:text-[#8F6D26] transition-colors"
+                className="inline-flex items-center gap-1.5 hover:text-[#785819] transition-colors"
               >
-                <Icon icon="mdi:phone-outline" className="w-3.5 h-3.5 text-[#8F6D26] shrink-0" />
+                <Icon icon="mdi:phone-outline" className="w-3.5 h-3.5 text-[#785819] shrink-0" />
                 <span>{resolvedPhone}</span>
               </a>
               <a
                 href={resolvedWhatsappHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 hover:text-[#8F6D26] transition-colors"
+                className="inline-flex items-center gap-1.5 hover:text-[#785819] transition-colors"
               >
-                <Icon icon="mdi:whatsapp" className="w-3.5 h-3.5 text-[#8F6D26] shrink-0" />
+                <Icon icon="mdi:whatsapp" className="w-3.5 h-3.5 text-[#785819] shrink-0" />
                 <span>WhatsApp: {resolvedWhatsapp}</span>
               </a>
               <a
                 href={`mailto:${resolvedEmail}`}
-                className="inline-flex items-center gap-1.5 hover:text-[#8F6D26] transition-colors"
+                className="inline-flex items-center gap-1.5 hover:text-[#785819] transition-colors"
               >
-                <Icon icon="mdi:email-outline" className="w-3.5 h-3.5 text-[#8F6D26] shrink-0" />
+                <Icon icon="mdi:email-outline" className="w-3.5 h-3.5 text-[#785819] shrink-0" />
                 <span>{resolvedEmail}</span>
               </a>
             </div>
@@ -289,7 +326,7 @@ export function LocationSection({
 
           {/* Mobile Compact Location Badge (Top-Left on small screens) */}
           <div className="sm:hidden absolute top-4 left-4 right-16 z-[500] p-3.5 rounded-2xl bg-white/90 backdrop-blur-xl border border-[#C9A45A]/30 flex flex-col gap-1">
-            <span className="text-[11px] text-[#8F6D26] uppercase tracking-wider">
+            <span className="text-[11px] text-[#785819] uppercase tracking-wider">
               {settings?.location_card_label?.trim() || 'Alamat Kantor P2B'}
             </span>
             <span className="text-sm font-normal text-[#164234]">
@@ -316,7 +353,7 @@ export function LocationSection({
                   settings?.location_corner_label?.trim() ||
                   'Petunjuk Arah'}
               </span>
-              <div className="flex items-center gap-1 text-[#8F6D26] group-hover:text-[#164234] transition-colors">
+              <div className="flex items-center gap-1 text-[#785819] group-hover:text-[#164234] transition-colors">
                 <span className="text-[12px] md:text-[14px] font-normal whitespace-nowrap">
                   {blockConfig?.cornerActionLabel?.trim() ||
                     settings?.location_corner_action_label?.trim() ||

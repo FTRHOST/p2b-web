@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from '@iconify/react';
-import { FileText, RefreshCw } from 'lucide-react';
+import { Download, FileText, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  ActivityLogItem,
+  ActivityLogSummary,
+  ApiRequestSummary,
   CmsDatabaseInfo,
   CmsMediaItem,
   CmsNewsItem,
   CmsStats,
   CmsUploadedMedia,
   CmsUser,
+  DeveloperMember,
   KerjasamaDataset,
+  LoginAuditLogItem,
+  LoginAuditSummary,
   MagangApplicationItem,
   MagangApplicationStatus,
   MagangGalleryItem,
@@ -17,6 +23,7 @@ import {
   NewsCategoryItem,
   PartnerLogoItem,
   SiteSettings,
+  SqlBackupInfoResponse,
   TarifItem,
 } from '../types/cms';
 import {
@@ -26,6 +33,10 @@ import {
   NewsGalleryItem,
 } from '../data/news';
 import { DEFAULT_MAGANG_HERO_IMAGE } from '../data/magangDefaults';
+import {
+  DEFAULT_DEVELOPER_MEMBERS,
+  parseDeveloperMembers,
+} from '../data/defaultDevelopers';
 import {
   DEFAULT_KERJASAMA_CORNER_ACTION,
   DEFAULT_KERJASAMA_CORNER_LABEL,
@@ -52,7 +63,9 @@ import {
   resolvePdfSource,
   slugifyTarifLabel,
 } from '../data/tarifDefaults';
-import { TinyMceEditor } from './TinyMceEditor';
+const TinyMceEditor = lazy(() =>
+  import('./TinyMceEditor').then((m) => ({ default: m.TinyMceEditor }))
+);
 import { useRealtimeSync } from '../hooks/useRealtimeSync';
 import {
   BuilderPageSlug,
@@ -60,13 +73,21 @@ import {
   HomeBlockPresetItem,
 } from '../data/homeBuilderDefaults';
 import { HomePageBuilderPanel } from './HomePageBuilderPanel';
+import { CmsHeaderNavPanel } from './CmsHeaderNavPanel';
 import { CmsUsersPanel } from './CmsUsersPanel';
+import { ApiTrendAndTopEndpoints, CmsApiAuditPanel } from './CmsApiAuditPanel';
 import { authClient } from '../lib/authClient';
 import {
   CmsPermission,
   getCmsRoleMeta,
+  hasAnyCmsPermission,
   hasCmsPermission,
 } from '../lib/authRoles';
+import {
+  compressImageForUpload,
+  formatCompressionBytes,
+  ImageCompressionProfile,
+} from '../lib/imageCompression';
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -125,25 +146,34 @@ type CmsTab =
   | 'kerjasama'
   | 'tarif'
   | 'magang'
+  | 'navigation'
   | 'settings'
   | 'users'
-  | 'security';
+  | 'security'
+  | 'activity'
+  | 'api_logs';
 
 interface CmsDashboardProps {
   user: CmsUser;
   token: string;
   dbInfo: CmsDatabaseInfo | null;
+  logoUrl?: string;
   onViewPublicSite: () => void;
   onLogout: () => void;
   onPublicDataChanged: () => void;
 }
 
 const LOGO_URL = 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2026/11/Logo.webp';
+const DEFAULT_FAVICON =
+  'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png';
+const DEFAULT_HERO_IMAGE =
+  'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2026/11/Auditorium-Student-Centre-di-Salatiga.png';
 
 export function CmsDashboard({
   user,
   token,
   dbInfo,
+  logoUrl,
   onViewPublicSite,
   onLogout,
   onPublicDataChanged,
@@ -156,6 +186,14 @@ export function CmsDashboard({
   const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'pdf'>('all');
   const [mediaSearch, setMediaSearch] = useState('');
   const [bannerNotice, setBannerNotice] = useState('');
+
+  const authHeaders = useCallback(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    }),
+    [token]
+  );
 
   // Media Management & Export/Import State
   const [uploadingLibraryMedia, setUploadingLibraryMedia] = useState(false);
@@ -284,10 +322,28 @@ export function CmsDashboard({
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [uploadingHeroBg, setUploadingHeroBg] = useState(false);
+  const [uploadingHeaderLogo, setUploadingHeaderLogo] = useState(false);
+  const [uploadingFavicon, setUploadingFavicon] = useState(false);
+  const [uploadingOgImage, setUploadingOgImage] = useState(false);
+  const [uploadingBeritaHero, setUploadingBeritaHero] = useState(false);
+  const [uploading404Hero, setUploading404Hero] = useState(false);
+  const [uploadingLoginHero, setUploadingLoginHero] = useState(false);
   const [uploadingMagangHero, setUploadingMagangHero] = useState(false);
   const [uploadingKerjasamaHero, setUploadingKerjasamaHero] = useState(false);
   const [uploadingTarifHero, setUploadingTarifHero] = useState(false);
   const [settingsError, setSettingsError] = useState('');
+  const [settingsMediaPickerTarget, setSettingsMediaPickerTarget] = useState<
+    | 'header_logo_url'
+    | 'site_favicon_url'
+    | 'hero_image_url'
+    | 'site_og_image_url'
+    | 'page_berita_image'
+    | 'page_404_image'
+    | 'page_login_image'
+    | null
+  >(null);
+  const [settingsMediaPickerSearch, setSettingsMediaPickerSearch] = useState('');
+  const [uploadingPickerMedia, setUploadingPickerMedia] = useState(false);
 
   // Dynamic Tarif Layanan State
   const [tarifItems, setTarifItems] = useState<TarifItem[]>(DEFAULT_TARIF_ITEMS);
@@ -337,6 +393,118 @@ export function CmsDashboard({
     msg: string;
   } | null>(null);
 
+  // Login Attempt Audit State (Admin & Super Admin)
+  const canViewLoginLogs = hasAnyCmsPermission(user.role, ['users', 'settings']);
+  const canManageSqlBackup = hasAnyCmsPermission(user.role, ['users', 'settings']);
+  const [loginLogs, setLoginLogs] = useState<LoginAuditLogItem[]>([]);
+  const [loginLogSummary, setLoginLogSummary] = useState<LoginAuditSummary | null>(null);
+  const [loginLogsLoading, setLoginLogsLoading] = useState(false);
+  const [loginLogsError, setLoginLogsError] = useState('');
+  const [loginLogStatusFilter, setLoginLogStatusFilter] = useState<'all' | 'failed' | 'success'>('all');
+  const [loginLogSearch, setLoginLogSearch] = useState('');
+  const [exportingLoginFormat, setExportingLoginFormat] = useState<'csv' | 'json' | null>(null);
+  const [clearLoginOpen, setClearLoginOpen] = useState(false);
+  const [clearLoginScope, setClearLoginScope] = useState<'all' | 'older_than_7d' | 'older_than_30d' | 'failed_only'>('all');
+  const [clearingLogin, setClearingLogin] = useState(false);
+
+  // SQL Database Backup State (Admin & Super Admin)
+  const [sqlBackupInfo, setSqlBackupInfo] = useState<SqlBackupInfoResponse | null>(null);
+  const [sqlBackupLoading, setSqlBackupLoading] = useState(false);
+  const [sqlBackupError, setSqlBackupError] = useState('');
+  const [sqlBackupDownloading, setSqlBackupDownloading] = useState(false);
+  const [sqlIncludeMedia, setSqlIncludeMedia] = useState(true);
+  const [sqlIncludeAuth, setSqlIncludeAuth] = useState(false);
+
+  // Activity Audit Logs State (Admin & Super Admin)
+  const canViewActivityLogs = hasAnyCmsPermission(user.role, ['users', 'settings']);
+  const canViewApiLogs = hasAnyCmsPermission(user.role, ['users', 'settings']);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
+  const [activitySummary, setActivitySummary] = useState<ActivityLogSummary | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState('');
+  const [activityTypeFilter, setActivityTypeFilter] = useState<string>('all');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [exportingActivityFormat, setExportingActivityFormat] = useState<'csv' | 'json' | null>(null);
+  const [clearActivityOpen, setClearActivityOpen] = useState(false);
+  const [clearActivityScope, setClearActivityScope] = useState<'all' | 'older_than_7d' | 'older_than_30d'>('all');
+  const [clearingActivity, setClearingActivity] = useState(false);
+
+  // API Request Audit Summary State (Overview & Audit API Tab)
+  const [apiSummary, setApiSummary] = useState<ApiRequestSummary | null>(null);
+  const [apiSummaryLoading, setApiSummaryLoading] = useState(false);
+  const [apiAuditInitialSearch, setApiAuditInitialSearch] = useState('');
+
+  const loadApiSummary = useCallback(async () => {
+    if (!canViewApiLogs) return;
+    setApiSummaryLoading(true);
+    try {
+      const res = await fetch('/api/cms/api-logs/summary', {
+        headers: authHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        summary?: ApiRequestSummary;
+      };
+      if (res.ok && data.ok && data.summary) {
+        setApiSummary(data.summary);
+      }
+    } catch {
+      // Keep previous summary on transient errors
+    } finally {
+      setApiSummaryLoading(false);
+    }
+  }, [authHeaders, canViewApiLogs]);
+
+  useEffect(() => {
+    if (activeTab === 'overview' && canViewApiLogs) {
+      void loadApiSummary();
+    }
+  }, [activeTab, canViewApiLogs, loadApiSummary]);
+
+  const loadActivityLogs = useCallback(async () => {
+    if (!canViewActivityLogs) return;
+    setActivityLoading(true);
+    setActivityError('');
+    try {
+      const params = new URLSearchParams({
+        actionType: activityTypeFilter,
+        limit: '150',
+      });
+      if (activitySearch.trim()) {
+        params.set('search', activitySearch.trim());
+      }
+      const res = await fetch(`/api/cms/activity-logs?${params.toString()}`, {
+        headers: authHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        logs?: ActivityLogItem[];
+        summary?: ActivityLogSummary;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setActivityError(data.message || 'Gagal memuat log aktivitas CMS.');
+        return;
+      }
+      setActivityLogs(Array.isArray(data.logs) ? data.logs : []);
+      setActivitySummary(data.summary || null);
+    } catch {
+      setActivityError('Tidak dapat terhubung ke server untuk memuat log aktivitas.');
+    } finally {
+      setActivityLoading(false);
+    }
+  }, [authHeaders, canViewActivityLogs, activitySearch, activityTypeFilter]);
+
+  useEffect(() => {
+    if (activeTab === 'activity' && canViewActivityLogs) {
+      void loadActivityLogs();
+    }
+  }, [activeTab, canViewActivityLogs, loadActivityLogs]);
+
   const lastLocalCommitAtRef = useRef<number>(0);
   const logoOrderDirtyRef = useRef(false);
   const magangGalleryOrderDirtyRef = useRef(false);
@@ -378,13 +546,6 @@ export function CmsDashboard({
     lastLocalCommitAtRef.current = Date.now();
   };
 
-  const authHeaders = useCallback(
-    () => ({
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    }),
-    [token]
-  );
 
   const notify = useCallback((msg: string) => {
     setBannerNotice(msg);
@@ -582,9 +743,13 @@ export function CmsDashboard({
     }, [loadAllCmsData, onPublicDataChanged, notify]),
   });
 
-  const uploadSingleMedia = async (file: File): Promise<CmsUploadedMedia> => {
+  const uploadSingleMedia = async (
+    file: File,
+    profile: ImageCompressionProfile = 'content'
+  ): Promise<CmsUploadedMedia & { compressionNote?: string }> => {
+    const compressed = await compressImageForUpload(file, profile);
     const formData = new FormData();
-    formData.append('file', file);
+    formData.append('file', compressed.file);
 
     const headers: Record<string, string> = {};
     if (token) {
@@ -606,7 +771,10 @@ export function CmsDashboard({
     if (!res.ok || !data.ok || !data.media) {
       throw new Error(data.message || `Gagal mengunggah ${file.name}.`);
     }
-    return data.media;
+    const compressionNote = compressed.wasCompressed
+      ? ` (${formatCompressionBytes(compressed.originalBytes)} → ${formatCompressionBytes(compressed.compressedBytes)})`
+      : '';
+    return { ...data.media, compressionNote };
   };
 
   const handleUploadCoverFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -616,9 +784,12 @@ export function CmsDashboard({
     setUploadingTarget('cover');
     setEditorError('');
     try {
-      const media = await uploadSingleMedia(file);
+      const media = await uploadSingleMedia(file, 'cover');
       setFormUseLogo(false);
       setFormImage(media.url);
+      if (media.compressionNote) {
+        notify(`Sampul berita dikompres & diunggah${media.compressionNote}.`);
+      }
     } catch (err) {
       setEditorError(err instanceof Error ? err.message : 'Gagal mengunggah sampul.');
     } finally {
@@ -636,7 +807,7 @@ export function CmsDashboard({
     try {
       const uploadedItems: NewsGalleryItem[] = [];
       for (const file of files) {
-        const media = await uploadSingleMedia(file);
+        const media = await uploadSingleMedia(file, 'content');
         uploadedItems.push({ url: media.url, caption: '' });
       }
       setFormGallery((prev) => [...prev, ...uploadedItems]);
@@ -1113,10 +1284,10 @@ export function CmsDashboard({
     try {
       markLocalCommit();
       for (const file of files) {
-        await uploadSingleMedia(file);
+        await uploadSingleMedia(file, 'content');
       }
       await loadAllCmsData();
-      notify(`${files.length} berkas media berhasil ditambahkan ke database.`);
+      notify(`${files.length} berkas media berhasil dikompres & ditambahkan ke database.`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Gagal mengunggah media.');
     } finally {
@@ -1220,10 +1391,11 @@ export function CmsDashboard({
     try {
       let res: Response;
       if (editMediaFile) {
+        const compressed = await compressImageForUpload(editMediaFile, 'content');
         const fd = new FormData();
         fd.append('originalName', editMediaName.trim());
         fd.append('altText', editMediaAlt.trim());
-        fd.append('file', editMediaFile);
+        fd.append('file', compressed.file);
         const headers: Record<string, string> = {};
         if (token) headers.Authorization = `Bearer ${token}`;
         res = await fetch(`/api/cms/media/${encodeURIComponent(editingMedia.id)}`, {
@@ -1321,13 +1493,13 @@ export function CmsDashboard({
     setLogoError('');
     try {
       markLocalCommit();
-      const uploaded = await uploadSingleMedia(file);
+      const uploaded = await uploadSingleMedia(file, 'logo');
       setLogoFormUrl(uploaded.url);
       if (!logoFormName.trim()) {
         setLogoFormName(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
       }
       await loadAllCmsData();
-      notify('Berkas logo berhasil diunggah ke pustaka media.');
+      notify(`Berkas logo berhasil diunggah ke pustaka media${uploaded.compressionNote || ''}.`);
     } catch (err) {
       setLogoError(err instanceof Error ? err.message : 'Gagal mengunggah berkas logo.');
     } finally {
@@ -2023,16 +2195,194 @@ export function CmsDashboard({
     setSettingsError('');
     try {
       markLocalCommit();
-      const media = await uploadSingleMedia(file);
+      const media = await uploadSingleMedia(file, 'hero');
       updateSettingField('hero_image_url', media.url);
       await loadAllCmsData({ preserveDirtyEdits: true });
-      notify('Gambar hero beranda berhasil diunggah.');
+      notify(`Gambar hero beranda berhasil diunggah${media.compressionNote || ''}.`);
     } catch (err) {
       setSettingsError(
         err instanceof Error ? err.message : 'Gagal mengunggah gambar hero.'
       );
     } finally {
       setUploadingHeroBg(false);
+    }
+  };
+
+  const handleUploadHeaderLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingHeaderLogo(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'logo');
+      updateSettingField('header_logo_url', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Logo utama P2B berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah logo P2B.'
+      );
+    } finally {
+      setUploadingHeaderLogo(false);
+    }
+  };
+
+  const handleUploadPickerMedia = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    const target = settingsMediaPickerTarget;
+    if (!file || !target) return;
+    setUploadingPickerMedia(true);
+    setSettingsError('');
+    const profile: ImageCompressionProfile =
+      target === 'header_logo_url'
+        ? 'logo'
+        : target === 'site_favicon_url'
+          ? 'favicon'
+          : target === 'site_og_image_url'
+            ? 'og'
+            : 'hero';
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, profile);
+      updateSettingField(target, media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      setSettingsMediaPickerTarget(null);
+      setSettingsMediaPickerSearch('');
+      notify(
+        target === 'header_logo_url'
+          ? `Logo P2B berhasil diunggah & dipilih${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+          : target === 'site_favicon_url'
+            ? `Favicon berhasil diunggah & dipilih${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+            : target === 'site_og_image_url'
+              ? `Gambar OpenGraph (≤200 KB) berhasil diunggah & dipilih${media.compressionNote || ''}.`
+              : `Gambar hero berhasil diunggah & dipilih${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah media.'
+      );
+    } finally {
+      setUploadingPickerMedia(false);
+    }
+  };
+
+  const handleUploadFavicon = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingFavicon(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'favicon');
+      updateSettingField('site_favicon_url', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Gambar favicon berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah favicon.'
+      );
+    } finally {
+      setUploadingFavicon(false);
+    }
+  };
+
+  const handleUploadOgImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingOgImage(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'og');
+      updateSettingField('site_og_image_url', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Gambar OpenGraph (maks 200 KB) berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah gambar OpenGraph.'
+      );
+    } finally {
+      setUploadingOgImage(false);
+    }
+  };
+
+  const handleUploadBeritaHeroImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingBeritaHero(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'hero');
+      updateSettingField('page_berita_image', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Gambar hero halaman Berita berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah gambar hero berita.'
+      );
+    } finally {
+      setUploadingBeritaHero(false);
+    }
+  };
+
+  const handleUpload404HeroImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploading404Hero(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'hero');
+      updateSettingField('page_404_image', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Gambar hero halaman 404 berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah gambar hero 404.'
+      );
+    } finally {
+      setUploading404Hero(false);
+    }
+  };
+
+  const handleUploadLoginHeroImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingLoginHero(true);
+    setSettingsError('');
+    try {
+      markLocalCommit();
+      const media = await uploadSingleMedia(file, 'hero');
+      updateSettingField('page_login_image', media.url);
+      await loadAllCmsData({ preserveDirtyEdits: true });
+      notify(
+        `Gambar hero Login CMS berhasil diunggah${media.compressionNote || ''}. Klik Simpan Pengaturan Situs untuk menerapkan.`
+      );
+    } catch (err) {
+      setSettingsError(
+        err instanceof Error ? err.message : 'Gagal mengunggah gambar hero Login CMS.'
+      );
+    } finally {
+      setUploadingLoginHero(false);
     }
   };
 
@@ -2044,10 +2394,10 @@ export function CmsDashboard({
     setSettingsError('');
     try {
       markLocalCommit();
-      const media = await uploadSingleMedia(file);
+      const media = await uploadSingleMedia(file, 'hero');
       updateSettingField('page_magang_image', media.url);
       await loadAllCmsData({ preserveDirtyEdits: true });
-      notify('Gambar hero halaman Magang berhasil diunggah ke pustaka media.');
+      notify(`Gambar hero halaman Magang berhasil diunggah${media.compressionNote || ''}.`);
     } catch (err) {
       setSettingsError(
         err instanceof Error ? err.message : 'Gagal mengunggah gambar hero magang.'
@@ -2065,10 +2415,10 @@ export function CmsDashboard({
     setSettingsError('');
     try {
       markLocalCommit();
-      const media = await uploadSingleMedia(file);
+      const media = await uploadSingleMedia(file, 'hero');
       updateSettingField('page_kerjasama_image', media.url);
       await loadAllCmsData({ preserveDirtyEdits: true });
-      notify('Gambar hero halaman Kerjasama berhasil diunggah ke pustaka media.');
+      notify(`Gambar hero halaman Kerjasama berhasil diunggah${media.compressionNote || ''}.`);
     } catch (err) {
       setSettingsError(
         err instanceof Error ? err.message : 'Gagal mengunggah gambar hero kerjasama.'
@@ -2086,10 +2436,10 @@ export function CmsDashboard({
     setSettingsError('');
     try {
       markLocalCommit();
-      const media = await uploadSingleMedia(file);
+      const media = await uploadSingleMedia(file, 'hero');
       updateSettingField('page_tarif_image', media.url);
       await loadAllCmsData({ preserveDirtyEdits: true });
-      notify('Gambar hero halaman Tarif Layanan berhasil diunggah ke pustaka media.');
+      notify(`Gambar hero halaman Tarif Layanan berhasil diunggah${media.compressionNote || ''}.`);
     } catch (err) {
       setSettingsError(
         err instanceof Error ? err.message : 'Gagal mengunggah gambar hero tarif layanan.'
@@ -2435,6 +2785,257 @@ export function CmsDashboard({
     }
   };
 
+  const loadLoginLogs = useCallback(async () => {
+    if (!canViewLoginLogs) return;
+    setLoginLogsLoading(true);
+    setLoginLogsError('');
+    try {
+      const params = new URLSearchParams({
+        status: loginLogStatusFilter,
+        limit: '100',
+      });
+      if (loginLogSearch.trim()) {
+        params.set('search', loginLogSearch.trim());
+      }
+      const res = await fetch(`/api/cms/login-logs?${params.toString()}`, {
+        headers: authHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        logs?: LoginAuditLogItem[];
+        summary?: LoginAuditSummary;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setLoginLogsError(data.message || 'Gagal memuat riwayat aktivitas login.');
+        return;
+      }
+      setLoginLogs(Array.isArray(data.logs) ? data.logs : []);
+      setLoginLogSummary(data.summary || null);
+    } catch {
+      setLoginLogsError('Tidak dapat terhubung ke server untuk memuat audit login.');
+    } finally {
+      setLoginLogsLoading(false);
+    }
+  }, [authHeaders, canViewLoginLogs, loginLogSearch, loginLogStatusFilter]);
+
+  useEffect(() => {
+    if (activeTab === 'security' && canViewLoginLogs) {
+      void loadLoginLogs();
+    }
+  }, [activeTab, canViewLoginLogs, loadLoginLogs]);
+
+  const handleExportLoginLogs = async (format: 'csv' | 'json') => {
+    if (!canViewLoginLogs) return;
+    setExportingLoginFormat(format);
+    setLoginLogsError('');
+    try {
+      const params = new URLSearchParams({
+        status: loginLogStatusFilter,
+        format,
+      });
+      if (loginLogSearch.trim()) {
+        params.set('search', loginLogSearch.trim());
+      }
+      await downloadAuthenticatedBundle(
+        `/api/cms/login-logs/export?${params.toString()}`,
+        `p2b-login-logs-${new Date().toISOString().slice(0, 10)}.${format}`
+      );
+      notify(`Log audit login berhasil diekspor (${format.toUpperCase()}).`);
+    } catch (err) {
+      setLoginLogsError(err instanceof Error ? err.message : 'Gagal mengekspor log login.');
+    } finally {
+      setExportingLoginFormat(null);
+    }
+  };
+
+  const handleClearLoginLogs = async () => {
+    if (!canViewLoginLogs) return;
+    setClearingLogin(true);
+    setLoginLogsError('');
+    try {
+      const res = await fetch('/api/cms/login-logs/clear', {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ scope: clearLoginScope }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deletedCount?: number;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setLoginLogsError(data.message || 'Gagal membersihkan log audit login.');
+        return;
+      }
+      const deletedCount = Number(data.deletedCount ?? 0);
+      setClearLoginOpen(false);
+      if (clearLoginScope === 'all') {
+        setLoginLogs([]);
+      }
+      notify(
+        deletedCount > 0
+          ? `${deletedCount} catatan log audit login berhasil dibersihkan.`
+          : 'Tidak ada log audit login yang cocok dengan cakupan penghapusan tersebut.'
+      );
+      await loadLoginLogs();
+    } catch {
+      setLoginLogsError('Tidak dapat terhubung ke server untuk membersihkan log login.');
+    } finally {
+      setClearingLogin(false);
+    }
+  };
+
+  const handleExportActivityLogs = async (format: 'csv' | 'json') => {
+    if (!canViewActivityLogs) return;
+    setExportingActivityFormat(format);
+    setActivityError('');
+    try {
+      const params = new URLSearchParams({
+        actionType: activityTypeFilter,
+        format,
+      });
+      if (activitySearch.trim()) {
+        params.set('search', activitySearch.trim());
+      }
+      await downloadAuthenticatedBundle(
+        `/api/cms/activity-logs/export?${params.toString()}`,
+        `p2b-activity-logs-${new Date().toISOString().slice(0, 10)}.${format}`
+      );
+      notify(`Log aktivitas CMS berhasil diekspor (${format.toUpperCase()}).`);
+    } catch (err) {
+      setActivityError(err instanceof Error ? err.message : 'Gagal mengekspor log aktivitas.');
+    } finally {
+      setExportingActivityFormat(null);
+    }
+  };
+
+  const handleClearActivityLogs = async () => {
+    if (!canViewActivityLogs) return;
+    setClearingActivity(true);
+    setActivityError('');
+    try {
+      const res = await fetch('/api/cms/activity-logs/clear', {
+        method: 'POST',
+        headers: authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ scope: clearActivityScope }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deletedCount?: number;
+        message?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setActivityError(data.message || 'Gagal membersihkan log aktivitas CMS.');
+        return;
+      }
+      const deletedCount = Number(data.deletedCount ?? 0);
+      setClearActivityOpen(false);
+      if (clearActivityScope === 'all') {
+        setActivityLogs([]);
+      }
+      notify(
+        deletedCount > 0
+          ? `${deletedCount} catatan log aktivitas berhasil dibersihkan.`
+          : 'Tidak ada log aktivitas yang cocok dengan cakupan penghapusan tersebut.'
+      );
+      await loadActivityLogs();
+    } catch {
+      setActivityError('Tidak dapat terhubung ke server untuk membersihkan log aktivitas.');
+    } finally {
+      setClearingActivity(false);
+    }
+  };
+
+  const loadSqlBackupInfo = useCallback(async () => {
+    if (!canManageSqlBackup) return;
+    setSqlBackupLoading(true);
+    setSqlBackupError('');
+    try {
+      const res = await fetch('/api/cms/backup/sql/info', {
+        headers: authHeaders(),
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<SqlBackupInfoResponse> & {
+        message?: string;
+      };
+      if (!res.ok || !data.ok || !Array.isArray(data.tables)) {
+        setSqlBackupError(data.message || 'Gagal memuat informasi tabel SQL.');
+        return;
+      }
+      setSqlBackupInfo({
+        ok: true,
+        databaseName: data.databaseName || 'p2b',
+        canIncludeAuth: Boolean(data.canIncludeAuth),
+        totalRows: Number(data.totalRows || 0),
+        totalBytes: Number(data.totalBytes || 0),
+        tables: data.tables,
+      });
+    } catch {
+      setSqlBackupError('Tidak dapat terhubung ke server untuk membaca struktur SQL.');
+    } finally {
+      setSqlBackupLoading(false);
+    }
+  }, [authHeaders, canManageSqlBackup]);
+
+  useEffect(() => {
+    if ((activeTab === 'settings' || activeTab === 'overview') && canManageSqlBackup) {
+      void loadSqlBackupInfo();
+    }
+  }, [activeTab, canManageSqlBackup, loadSqlBackupInfo]);
+
+  const handleDownloadSqlBackup = async (overrideIncludeMedia?: boolean) => {
+    if (!canManageSqlBackup) return;
+    const includeMedia =
+      typeof overrideIncludeMedia === 'boolean' ? overrideIncludeMedia : sqlIncludeMedia;
+    const includeAuth = user.role === 'super_admin' && sqlIncludeAuth;
+
+    setSqlBackupDownloading(true);
+    setSqlBackupError('');
+    try {
+      const params = new URLSearchParams({
+        includeMedia: includeMedia ? '1' : '0',
+        includeAuth: includeAuth ? '1' : '0',
+      });
+      const res = await fetch(`/api/cms/backup/sql?${params.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { message?: string };
+        setSqlBackupError(errJson.message || 'Gagal mengunduh file backup SQL.');
+        return;
+      }
+
+      const disposition = res.headers.get('content-disposition') || '';
+      const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const fileName =
+        filenameMatch?.[1] ||
+        `p2b-uinsalatiga-backup-${new Date().toISOString().slice(0, 10)}.sql`;
+
+      const blob = await res.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10000);
+      notify(`Backup SQL (${fileName}) berhasil diunduh.`);
+    } catch {
+      setSqlBackupError('Gagal mengunduh file backup SQL.');
+    } finally {
+      setSqlBackupDownloading(false);
+    }
+  };
+
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordStatus(null);
@@ -2535,9 +3136,12 @@ export function CmsDashboard({
     { id: 'kerjasama', label: 'Kerjasama', icon: 'mdi:handshake-outline', permission: 'kerjasama' },
     { id: 'tarif', label: 'Tarif Layanan', icon: 'mdi:file-document-outline', permission: 'tarif' },
     { id: 'magang', label: 'Magang P2B', icon: 'mdi:school-outline', permission: 'magang' },
+    { id: 'navigation', label: 'Menu Header', icon: 'mdi:menu', permission: 'settings' },
     { id: 'settings', label: 'Pengaturan Situs', icon: 'mdi:compass-outline', permission: 'settings' },
     { id: 'users', label: 'Pengguna & Peran', icon: 'mdi:account-group-outline', permission: 'users' },
     { id: 'security', label: 'Keamanan Akun', icon: 'mdi:lock-outline' },
+    { id: 'activity', label: 'Log Aktivitas', icon: 'mdi:clipboard-text-clock-outline', permission: 'settings' },
+    { id: 'api_logs', label: 'Audit API', icon: 'mdi:shield-search', permission: 'settings' },
   ];
 
   const tabs = allTabs.filter(
@@ -2557,7 +3161,7 @@ export function CmsDashboard({
         <header className="rounded-[1.5rem] md:rounded-[2.25rem] bg-[#0B261D] border border-[#C9A45A]/35 px-5 sm:px-8 py-4 flex flex-wrap items-center justify-between gap-4 text-[#FAF8F3]">
           <div className="flex items-center gap-4">
             <img
-              src={LOGO_URL}
+              src={settingsForm.header_logo_url?.trim() || logoUrl?.trim() || LOGO_URL}
               alt="Logo P2B UIN Salatiga"
               referrerPolicy="no-referrer"
               className="h-8 sm:h-9 w-auto object-contain"
@@ -2783,12 +3387,20 @@ export function CmsDashboard({
                     <label className="text-xs uppercase tracking-wider text-[#8F6D26]">
                       Isi Berita Lengkap (Editor TinyMCE — teks bebas, gambar sisipan, tautan, tabel & perataan)
                     </label>
-                    <TinyMceEditor
-                      editorKey={editorSessionKey}
-                      value={formContentHtml}
-                      onChange={setFormContentHtml}
-                      authToken={token}
-                    />
+                    <Suspense
+                      fallback={
+                        <div className="h-[340px] rounded-2xl bg-white/80 border border-[#C9A45A]/30 flex items-center justify-center text-xs text-[#3E544B]">
+                          Memuat editor berita...
+                        </div>
+                      }
+                    >
+                      <TinyMceEditor
+                        editorKey={editorSessionKey}
+                        value={formContentHtml}
+                        onChange={setFormContentHtml}
+                        authToken={token}
+                      />
+                    </Suspense>
                   </div>
                 </div>
 
@@ -3153,14 +3765,165 @@ export function CmsDashboard({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('news')}
-                    className="px-5 py-2.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    Kelola Artikel Sekarang
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    {canManageSqlBackup && (
+                      <button
+                        type="button"
+                        disabled={sqlBackupDownloading}
+                        onClick={() => void handleDownloadSqlBackup()}
+                        className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/45 text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                      >
+                        <Icon icon="mdi:database-export-outline" className="w-4 h-4 text-[#8F6D26]" />
+                        <span>
+                          {sqlBackupDownloading ? 'Mengekspor .SQL...' : 'Backup Data .SQL'}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('news')}
+                      className="px-5 py-2.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Kelola Artikel Sekarang
+                    </button>
+                  </div>
                 </div>
+
+                {canViewApiLogs && (
+                  <div className="rounded-[1.5rem] md:rounded-[2.25rem] bg-white/70 backdrop-blur-xl border border-[#C9A45A]/30 p-6 sm:p-8 flex flex-col gap-5">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#C9A45A]/20 pb-4">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-xs uppercase tracking-[0.14em] text-[#8F6D26]">
+                          Statistik & Audit Trafik Website
+                        </span>
+                        <h2 className="text-xl sm:text-2xl font-normal text-[#164234]">
+                          Rangkuman Permintaan API Website (24 Jam)
+                        </h2>
+                        <p className="text-xs sm:text-sm text-[#3E544B]">
+                          Ringkasan keberhasilan, kegagalan, serta pemantauan aktivitas mencurigakan pada endpoint website.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={apiSummaryLoading}
+                          onClick={() => void loadApiSummary()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/40 text-xs transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 text-[#8F6D26] ${apiSummaryLoading ? 'animate-spin' : ''}`} />
+                          <span>Perbarui</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setApiAuditInitialSearch('');
+                            setActiveTab('api_logs');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs transition-colors cursor-pointer"
+                        >
+                          <Icon icon="mdi:shield-search" className="w-4 h-4 text-[#F4D993]" />
+                          <span>Buka Audit & Ekspor Log</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                      <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                        <span className="text-[11px] uppercase tracking-wider text-[#3E544B]">
+                          Total Permintaan API
+                        </span>
+                        <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                          {(apiSummary?.total24h ?? 0).toLocaleString('id-ID')}
+                        </span>
+                        <span className="text-[11px] text-[#3E544B]">
+                          Rata-rata {apiSummary?.avgDurationMs24h ?? 0} ms · {apiSummary?.totalAllTime ?? 0} total log
+                        </span>
+                      </div>
+
+                      <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                        <span className="text-[11px] uppercase tracking-wider text-[#164234]">
+                          Berhasil (2xx / 3xx)
+                        </span>
+                        <div className="flex items-baseline gap-2">
+                          <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                            {(apiSummary?.success24h ?? 0).toLocaleString('id-ID')}
+                          </span>
+                          <span className="text-xs font-medium text-[#164234]">
+                            ({apiSummary?.successRate24h ?? 100}%)
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-[#3E544B]">
+                          Permintaan API dilayani normal
+                        </span>
+                      </div>
+
+                      <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                        <span className="text-[11px] uppercase tracking-wider text-[#9b2c2c]">
+                          Gagal (4xx / 5xx)
+                        </span>
+                        <span className="text-2xl font-normal tabular-nums text-[#9b2c2c]">
+                          {(apiSummary?.failed24h ?? 0).toLocaleString('id-ID')}
+                        </span>
+                        <span className="text-[11px] text-[#3E544B]">
+                          {apiSummary?.clientError24h ?? 0} error 4xx · {apiSummary?.serverError24h ?? 0} error 5xx
+                        </span>
+                      </div>
+
+                      <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                        <span className="text-[11px] uppercase tracking-wider text-[#8F6D26]">
+                          Perlu Audit / Mencurigakan
+                        </span>
+                        <span
+                          className={`text-2xl font-normal tabular-nums ${
+                            (apiSummary?.suspicious24h ?? 0) > 0 ? 'text-[#9b2c2c]' : 'text-[#164234]'
+                          }`}
+                        >
+                          {(apiSummary?.suspicious24h ?? 0).toLocaleString('id-ID')}
+                        </span>
+                        <span className="text-[11px] text-[#3E544B]">
+                          {apiSummary?.unauthorized24h ?? 0} ditolak · {apiSummary?.rateLimited24h ?? 0} rate-limit
+                        </span>
+                      </div>
+                    </div>
+
+                    {apiSummary && apiSummary.suspiciousIps.length > 0 && (
+                      <div className="rounded-2xl bg-[#9b2c2c]/10 border border-[#9b2c2c]/25 p-4 flex flex-col gap-2">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-[#9b2c2c]">
+                          <ShieldAlert className="w-4 h-4 shrink-0" />
+                          <span>
+                            Peringatan Audit: Ditemukan {apiSummary.suspiciousIps.length} IP dengan aktivitas API mencurigakan dalam 24 jam terakhir
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {apiSummary.suspiciousIps.map((item) => (
+                            <button
+                              key={item.ipAddress}
+                              type="button"
+                              onClick={() => {
+                                setApiAuditInitialSearch(item.ipAddress);
+                                setActiveTab('api_logs');
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-white border border-[#9b2c2c]/25 text-xs text-[#9b2c2c] hover:bg-[#FAF8F3] cursor-pointer"
+                            >
+                              Periksa IP {item.ipAddress} ({item.suspiciousCount} mencurigakan · {item.failedCount} gagal)
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {apiSummary && (
+                      <ApiTrendAndTopEndpoints
+                        summary={apiSummary}
+                        maxEndpoints={6}
+                        onSelectEndpoint={(ep) => {
+                          setApiAuditInitialSearch(ep.path);
+                          setActiveTab('api_logs');
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -3701,6 +4464,22 @@ export function CmsDashboard({
                 </button>
               </div>
             </div>
+
+            {hasCmsPermission(user.role, 'settings') && (
+              <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#164234]">
+                <span>
+                  Ingin mengubah <strong>Logo Utama P2B Web</strong> (Header/Footer) atau <strong>Logo Favicon</strong> tab browser? Atur melalui menu Pengaturan Situs.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('settings')}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white hover:bg-[#164234] text-[#164234] hover:text-[#F6F3EC] border border-[#C9A45A]/40 text-xs whitespace-nowrap transition-colors cursor-pointer w-fit"
+                >
+                  <Icon icon="mdi:compass-outline" className="w-3.5 h-3.5" />
+                  <span>Ubah Logo P2B &amp; Favicon</span>
+                </button>
+              </div>
+            )}
 
             {logoOrderDirty && (
               <div className="rounded-2xl bg-[#F4EFE3] border border-[#C9A45A]/45 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#164234]">
@@ -6010,6 +6789,262 @@ export function CmsDashboard({
           </div>
         )}
 
+        {activeTab === 'navigation' && (
+          <CmsHeaderNavPanel
+            token={token}
+            settingsForm={settingsForm}
+            settingsDirty={settingsDirty}
+            savingSettings={savingSettings}
+            onUpdateSettingField={updateSettingField}
+            onSaveSettings={handleSaveSettings}
+            onPublicDataChanged={onPublicDataChanged}
+            onMarkLocalCommit={markLocalCommit}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'activity' && canViewActivityLogs && (
+          <div className="rounded-[1.5rem] md:rounded-[2.5rem] bg-white/70 backdrop-blur-xl border border-[#C9A45A]/30 p-5 sm:p-8 flex flex-col gap-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#C9A45A]/20 pb-5">
+              <div className="flex flex-col gap-1">
+                <span className="text-xs uppercase tracking-[0.14em] text-[#8F6D26]">
+                  Audit Keamanan · Log Aktivitas Pengguna CMS
+                </span>
+                <h2 className="text-2xl font-normal text-[#164234]">
+                  Riwayat Aktivitas CMS (Upload, Login, Ubah Data)
+                </h2>
+                <p className="text-xs sm:text-sm text-[#3E544B]">
+                  Catatan lengkap seluruh aktivitas administratif termasuk login, unggah file media, perubahan berita, pengaturan situs, dan ekspor SQL.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={exportingActivityFormat !== null}
+                  onClick={() => void handleExportActivityLogs('csv')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/45 text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#8F6D26]" />
+                  <span>{exportingActivityFormat === 'csv' ? 'Mengekspor...' : 'Export CSV'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingActivityFormat !== null}
+                  onClick={() => void handleExportActivityLogs('json')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/45 text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#8F6D26]" />
+                  <span>{exportingActivityFormat === 'json' ? 'Mengekspor...' : 'Export JSON'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClearActivityOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#9b2c2c]/10 hover:bg-[#9b2c2c] text-[#9b2c2c] hover:text-white border border-[#9b2c2c]/25 text-xs sm:text-sm transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Bersihkan Log</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={activityLoading}
+                  onClick={() => void loadActivityLogs()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#164234] hover:bg-[#1E5644] disabled:opacity-60 text-[#F6F3EC] text-xs sm:text-sm transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-[#F4D993] ${activityLoading ? 'animate-spin' : ''}`} />
+                  <span>{activityLoading ? 'Memuat...' : 'Muat Ulang Log'}</span>
+                </button>
+              </div>
+            </div>
+
+            {clearActivityOpen && (
+              <div className="rounded-2xl bg-[#9b2c2c]/5 border border-[#9b2c2c]/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium text-[#9b2c2c]">
+                    Bersihkan Log Aktivitas CMS
+                  </span>
+                  <span className="text-xs text-[#3E544B]">
+                    Pilih rentang data log aktivitas yang akan dihapus dari database.
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <select
+                    value={clearActivityScope}
+                    onChange={(e) =>
+                      setClearActivityScope(
+                        e.target.value as 'all' | 'older_than_7d' | 'older_than_30d'
+                      )
+                    }
+                    className="px-3 py-2 rounded-xl bg-white border border-[#9b2c2c]/30 text-xs text-[#164234] focus:outline-none"
+                  >
+                    <option value="all">Semua Log Aktivitas</option>
+                    <option value="older_than_7d">Log &gt; 7 Hari</option>
+                    <option value="older_than_30d">Log &gt; 30 Hari</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setClearActivityOpen(false)}
+                    className="px-3.5 py-2 rounded-full bg-white text-[#3E544B] border border-[#C9A45A]/30 text-xs cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingActivity}
+                    onClick={() => void handleClearActivityLogs()}
+                    className="px-4 py-2 rounded-full bg-[#9b2c2c] hover:bg-[#7d2020] disabled:opacity-60 text-white text-xs cursor-pointer"
+                  >
+                    {clearingActivity ? 'Membersihkan...' : 'Ya, Bersihkan'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activitySummary && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-[#3E544B]">
+                    Total Aktivitas (24 Jam)
+                  </span>
+                  <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                    {activitySummary.total24h}
+                  </span>
+                </div>
+                <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-[#8F6D26]">
+                    Aktivitas Terbaru
+                  </span>
+                  <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                    {activitySummary.recentCount}
+                  </span>
+                </div>
+                <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                  <span className="text-[11px] uppercase tracking-wider text-[#3E544B]">
+                    Jenis Aksi Dominan
+                  </span>
+                  <span className="text-xs font-medium text-[#164234] truncate mt-1">
+                    {Object.entries(activitySummary.actionCounts)[0]
+                      ? `${Object.entries(activitySummary.actionCounts)[0][0]} (${Object.entries(activitySummary.actionCounts)[0][1]})`
+                      : 'Belum ada aktivitas'}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-center gap-3">
+              <input
+                type="text"
+                value={activitySearch}
+                onChange={(e) => setActivitySearch(e.target.value)}
+                placeholder="Cari berdasarkan username, deskripsi, atau IP..."
+                className="flex-1 px-4 py-2.5 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none w-full"
+              />
+              <select
+                value={activityTypeFilter}
+                onChange={(e) => setActivityTypeFilter(e.target.value)}
+                className="px-4 py-2.5 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none"
+              >
+                <option value="all">Semua Jenis Aksi</option>
+                <option value="LOGIN">LOGIN</option>
+                <option value="LOGIN_FAILED">LOGIN_FAILED</option>
+                <option value="UPLOAD_MEDIA">UPLOAD_MEDIA</option>
+                <option value="UPDATE_MEDIA">UPDATE_MEDIA</option>
+                <option value="DELETE_MEDIA">DELETE_MEDIA</option>
+                <option value="CREATE_NEWS">CREATE_NEWS</option>
+                <option value="UPDATE_NEWS">UPDATE_NEWS</option>
+                <option value="DELETE_NEWS">DELETE_NEWS</option>
+                <option value="UPDATE_SETTINGS">UPDATE_SETTINGS</option>
+                <option value="BACKUP_SQL">BACKUP_SQL</option>
+                <option value="EXPORT_LOGS">EXPORT_LOGS</option>
+                <option value="CLEAR_API_LOGS">CLEAR_API_LOGS</option>
+                <option value="CLEAR_LOGIN_LOGS">CLEAR_LOGIN_LOGS</option>
+                <option value="CLEAR_ACTIVITY_LOGS">CLEAR_ACTIVITY_LOGS</option>
+                <option value="UPDATE_NAV">UPDATE_NAV</option>
+                <option value="UPDATE_HOMEBUILDER">UPDATE_HOMEBUILDER</option>
+                <option value="UPDATE_TARIF">UPDATE_TARIF</option>
+                <option value="UPDATE_LOGOS">UPDATE_LOGOS</option>
+                <option value="UPDATE_MAGANG">UPDATE_MAGANG</option>
+                <option value="MANAGE_USERS">MANAGE_USERS</option>
+                <option value="CHANGE_PASSWORD">CHANGE_PASSWORD</option>
+              </select>
+            </div>
+
+            {activityError && (
+              <div className="px-4 py-3 rounded-2xl bg-[#9b2c2c]/10 text-[#9b2c2c] text-xs">
+                {activityError}
+              </div>
+            )}
+
+            <div className="overflow-x-auto rounded-2xl border border-[#C9A45A]/25 bg-white/80">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-[#FAF8F3] border-b border-[#C9A45A]/25 text-[#164234] uppercase tracking-wider text-[11px]">
+                  <tr>
+                    <th className="p-3 sm:p-4">Waktu (WIB)</th>
+                    <th className="p-3 sm:p-4">Pengguna</th>
+                    <th className="p-3 sm:p-4">Aksi</th>
+                    <th className="p-3 sm:p-4">Deskripsi Aktivitas</th>
+                    <th className="p-3 sm:p-4">Alamat IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#C9A45A]/15 text-[#3E544B]">
+                  {activityLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-xs text-[#3E544B]">
+                        {activityLoading ? 'Memuat log...' : 'Belum ada log aktivitas tercatat.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    activityLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-[#FAF8F3]/60 transition-colors">
+                        <td className="p-3 sm:p-4 whitespace-nowrap text-xs text-[#164234]">
+                          {new Date(log.createdAt).toLocaleString('id-ID', {
+                            timeZone: 'Asia/Jakarta',
+                            dateStyle: 'medium',
+                            timeStyle: 'medium',
+                          })}
+                        </td>
+                        <td className="p-3 sm:p-4 whitespace-nowrap font-medium text-[#164234]">
+                          {log.username}
+                          <span className="block text-[10px] text-[#785819] uppercase">
+                            {log.role}
+                          </span>
+                        </td>
+                        <td className="p-3 sm:p-4 whitespace-nowrap">
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-medium ${
+                              log.actionType === 'LOGIN_FAILED' || log.actionType.startsWith('DELETE_')
+                                ? 'bg-[#9b2c2c]/12 text-[#9b2c2c]'
+                                : log.actionType === 'LOGIN'
+                                  ? 'bg-[#164234] text-[#F6F3EC]'
+                                  : 'bg-[#164234]/10 text-[#164234]'
+                            }`}
+                          >
+                            {log.actionType}
+                          </span>
+                        </td>
+                        <td className="p-3 sm:p-4 text-xs text-[#164234] max-w-xs sm:max-w-md truncate" title={log.description}>
+                          {log.description}
+                        </td>
+                        <td className="p-3 sm:p-4 whitespace-nowrap font-mono text-[11px] text-[#3E544B]">
+                          {log.ipAddress}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'api_logs' && canViewApiLogs && (
+          <CmsApiAuditPanel
+            token={token}
+            onNotify={notify}
+            initialSearch={apiAuditInitialSearch}
+            onSummaryUpdated={setApiSummary}
+          />
+        )}
+
         {activeTab === 'settings' && (
           <form
             onSubmit={handleSaveSettings}
@@ -6044,7 +7079,16 @@ export function CmsDashboard({
                 )}
                 <button
                   type="submit"
-                  disabled={savingSettings || uploadingHeroBg}
+                  disabled={
+                    savingSettings ||
+                    uploadingHeroBg ||
+                    uploadingHeaderLogo ||
+                    uploadingFavicon ||
+                    uploadingOgImage ||
+                    uploadingBeritaHero ||
+                    uploading404Hero ||
+                    uploadingLoginHero
+                  }
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#164234] hover:bg-[#1E5644] disabled:opacity-60 text-[#F6F3EC] text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Icon icon="mdi:check" className="w-4 h-4 text-[#F4D993]" />
@@ -6062,7 +7106,239 @@ export function CmsDashboard({
               </div>
             )}
 
+            {settingsDirty && (
+              <div className="rounded-2xl bg-[#F4EFE3] border border-[#C9A45A]/50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-[#164234]">
+                <span>
+                  Ada perubahan pengaturan situs (logo, favicon, gambar hero/OG, atau konten) yang belum disimpan ke database.
+                </span>
+                <button
+                  type="submit"
+                  disabled={
+                    savingSettings ||
+                    uploadingHeroBg ||
+                    uploadingHeaderLogo ||
+                    uploadingFavicon ||
+                    uploadingOgImage ||
+                    uploadingBeritaHero ||
+                    uploading404Hero ||
+                    uploadingLoginHero
+                  }
+                  className="px-4 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs whitespace-nowrap cursor-pointer w-fit disabled:opacity-60"
+                >
+                  {savingSettings ? 'Menyimpan...' : 'Simpan Sekarang'}
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Identitas Logo P2B Web & Favicon */}
+              <div className="lg:col-span-2 rounded-3xl bg-white/85 border border-[#C9A45A]/30 p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="md:col-span-2 flex flex-col gap-1">
+                  <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                    Branding &amp; Identitas Visual Website
+                  </span>
+                  <h3 className="text-lg font-normal text-[#164234]">
+                    Logo P2B Web &amp; Logo Favicon Browser
+                  </h3>
+                  <p className="text-xs text-[#3E544B]">
+                    Unggah gambar baru atau pilih langsung dari Pustaka Media untuk mengubah logo utama (Header Navbar, Footer, Portal CMS) dan ikon tab browser (Favicon).
+                  </p>
+                </div>
+
+                {/* Header & Footer Logo P2B */}
+                <div className="flex flex-col gap-3 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#164234]">
+                      Logo P2B Web (Header &amp; Footer)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsMediaPickerSearch('');
+                          setSettingsMediaPickerTarget('header_logo_url');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs cursor-pointer transition-colors"
+                      >
+                        <Icon icon="mdi:image-multiple-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                        <span>Pilih dari Media</span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors">
+                        <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                        <span>{uploadingHeaderLogo ? 'Mengunggah...' : 'Unggah Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingHeaderLogo}
+                          onChange={(e) => void handleUploadHeaderLogo(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#0B261D] border border-[#C9A45A]/30">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={settingsForm.header_logo_url?.trim() || LOGO_URL}
+                        alt="Pratinjau Logo P2B"
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-auto max-w-[180px] object-contain"
+                      />
+                      <span className="text-[11px] text-[#FAF8F3]/75 truncate">
+                        {settingsForm.header_logo_url?.trim() ? 'Logo kustom aktif' : 'Logo bawaan standar'}
+                      </span>
+                    </div>
+                    {settingsForm.header_logo_url?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => updateSettingField('header_logo_url', '')}
+                        className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-[#F4D993] shrink-0 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={settingsForm.header_logo_url || ''}
+                    onChange={(e) => updateSettingField('header_logo_url', e.target.value)}
+                    placeholder={LOGO_URL}
+                    className="px-4 py-2.5 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                  />
+                  {mediaItems.some((m) => m.mimeType.startsWith('image/')) && (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] text-[#3E544B]">
+                        Pilih cepat dari Pustaka Media:
+                      </span>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {mediaItems
+                          .filter((m) => m.mimeType.startsWith('image/'))
+                          .slice(0, 12)
+                          .map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => updateSettingField('header_logo_url', m.url)}
+                              title={m.originalName}
+                              className={`w-14 h-10 rounded-xl bg-[#0B261D]/90 border overflow-hidden shrink-0 flex items-center justify-center p-1 cursor-pointer transition-colors ${
+                                settingsForm.header_logo_url === m.url
+                                  ? 'border-[#8F6D26] ring-2 ring-[#C9A45A]/50'
+                                  : 'border-[#C9A45A]/25 hover:border-[#164234]'
+                              }`}
+                            >
+                              <img
+                                src={m.url}
+                                alt={m.altText || m.originalName}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Browser Favicon */}
+                <div className="flex flex-col gap-3 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#164234]">
+                      Logo Favicon Tab Browser
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsMediaPickerSearch('');
+                          setSettingsMediaPickerTarget('site_favicon_url');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs cursor-pointer transition-colors"
+                      >
+                        <Icon icon="mdi:image-multiple-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                        <span>Pilih dari Media</span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors">
+                        <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                        <span>{uploadingFavicon ? 'Mengunggah...' : 'Unggah Favicon'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/webp,image/svg+xml,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,.ico"
+                          disabled={uploadingFavicon}
+                          onChange={(e) => void handleUploadFavicon(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white border border-[#C9A45A]/25">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#F6F3EC] border border-[#C9A45A]/30 flex items-center justify-center shrink-0">
+                        <img
+                          src={settingsForm.site_favicon_url?.trim() || DEFAULT_FAVICON}
+                          alt="Pratinjau Favicon"
+                          referrerPolicy="no-referrer"
+                          className="w-6 h-6 object-contain"
+                        />
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <span className="text-xs font-medium text-[#164234] truncate">
+                          P2B UIN Salatiga
+                        </span>
+                        <span className="text-[11px] text-[#3E544B] truncate">
+                          Rasio 1:1 (PNG/WebP/SVG/ICO)
+                        </span>
+                      </div>
+                    </div>
+                    {settingsForm.site_favicon_url?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => updateSettingField('site_favicon_url', '')}
+                        className="px-2.5 py-1 rounded-full bg-[#F6F3EC] hover:bg-[#EAE3D2] text-[11px] text-[#164234] border border-[#C9A45A]/30 shrink-0 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={settingsForm.site_favicon_url || ''}
+                    onChange={(e) => updateSettingField('site_favicon_url', e.target.value)}
+                    placeholder={DEFAULT_FAVICON}
+                    className="px-4 py-2.5 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                  />
+                  {mediaItems.some((m) => m.mimeType.startsWith('image/')) && (
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] text-[#3E544B]">
+                        Pilih cepat dari Pustaka Media:
+                      </span>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {mediaItems
+                          .filter((m) => m.mimeType.startsWith('image/'))
+                          .slice(0, 12)
+                          .map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => updateSettingField('site_favicon_url', m.url)}
+                              title={m.originalName}
+                              className={`w-10 h-10 rounded-xl bg-white border overflow-hidden shrink-0 flex items-center justify-center p-1 cursor-pointer transition-colors ${
+                                settingsForm.site_favicon_url === m.url
+                                  ? 'border-[#164234] ring-2 ring-[#164234]/25'
+                                  : 'border-[#C9A45A]/25 hover:border-[#164234]'
+                              }`}
+                            >
+                              <img
+                                src={m.url}
+                                alt={m.altText || m.originalName}
+                                className="max-w-full max-h-full object-contain"
+                              />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {/* Hero & Identitas */}
               <div className="rounded-3xl bg-white/80 border border-[#C9A45A]/25 p-5 sm:p-6 flex flex-col gap-4">
                 <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
@@ -6092,19 +7368,32 @@ export function CmsDashboard({
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs text-[#3E544B]">URL / Gambar Latar Hero</label>
-                    <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors">
-                      <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
-                      <span>{uploadingHeroBg ? 'Mengunggah...' : 'Unggah Gambar'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={uploadingHeroBg}
-                        onChange={(e) => void handleUploadHeroImage(e)}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSettingsMediaPickerSearch('');
+                          setSettingsMediaPickerTarget('hero_image_url');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs cursor-pointer transition-colors"
+                      >
+                        <Icon icon="mdi:image-multiple-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                        <span>Pilih dari Media</span>
+                      </button>
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors">
+                        <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                        <span>{uploadingHeroBg ? 'Mengunggah...' : 'Unggah Gambar'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingHeroBg}
+                          onChange={(e) => void handleUploadHeroImage(e)}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
                   </div>
                   <input
                     type="text"
@@ -6113,13 +7402,235 @@ export function CmsDashboard({
                     placeholder="https://... atau /api/media/..."
                     className="px-4 py-2.5 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
                   />
+                  <span className="text-[11px] text-[#3E544B]">
+                    Gambar yang diunggah otomatis dikompres client-side menjadi maks. 200 KB agar cepat dimuat.
+                  </span>
+                </div>
+              </div>
+
+              {/* Gambar Default OpenGraph (Maks 200 KB) & Hero Halaman Berita, 404, Login CMS */}
+              <div className="lg:col-span-2 rounded-3xl bg-white/85 border border-[#C9A45A]/30 p-5 sm:p-6 flex flex-col gap-5">
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                    Hero Halaman Khusus &amp; Gambar OpenGraph (Maks 200 KB)
+                  </span>
+                  <h3 className="text-lg font-normal text-[#164234]">
+                    Hero Berita, 404, Login CMS &amp; Thumbnail OpenGraph Share
+                  </h3>
+                  <p className="text-xs text-[#3E544B]">
+                    Atur latar hero untuk halaman Semua Berita, halaman 404, portal Login CMS (/silahkanmasuk), serta gambar pratinjau OpenGraph bawaan (WhatsApp/Media Sosial). Setiap unggahan gambar otomatis dikompres maksimal 200 KB.
+                  </p>
+                </div>
+
+                {/* Default OpenGraph Card */}
+                <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  <div className="md:col-span-4 aspect-[16/9] rounded-xl overflow-hidden border border-[#C9A45A]/30 bg-[#0B261D]">
+                    <img
+                      src={
+                        settingsForm.site_og_image_url?.trim() ||
+                        settingsForm.hero_image_url?.trim() ||
+                        DEFAULT_HERO_IMAGE
+                      }
+                      alt="Pratinjau Gambar Default OpenGraph"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="md:col-span-8 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-col">
+                        <span className="text-xs font-medium text-[#164234]">
+                          Gambar Default OpenGraph (og:image / Twitter Card)
+                        </span>
+                        <span className="text-[11px] text-[#3E544B]">
+                          Rekomendasi 1200×630 px · Otomatis dikompres ke JPEG maksimal 200 KB
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettingsMediaPickerSearch('');
+                            setSettingsMediaPickerTarget('site_og_image_url');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs cursor-pointer transition-colors"
+                        >
+                          <Icon icon="mdi:image-multiple-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                          <span>Pilih dari Media</span>
+                        </button>
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors">
+                          <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                          <span>{uploadingOgImage ? 'Mengompres & Unggah...' : 'Unggah OG (≤200 KB)'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={uploadingOgImage}
+                            onChange={(e) => void handleUploadOgImage(e)}
+                            className="hidden"
+                          />
+                        </label>
+                        {settingsForm.site_og_image_url?.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => updateSettingField('site_og_image_url', '')}
+                            className="px-2.5 py-1.5 rounded-full bg-white hover:bg-[#EAE3D2] text-[11px] text-[#9b2c2c] border border-[#C9A45A]/30 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="text"
+                      value={settingsForm.site_og_image_url || ''}
+                      onChange={(e) => updateSettingField('site_og_image_url', e.target.value)}
+                      placeholder="Kosongkan untuk mengikuti Hero Beranda atau masukkan /api/media/..."
+                      className="px-4 py-2 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                    />
+                  </div>
+                </div>
+
+                {/* Google Search Console & Indexing Card */}
+                <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex flex-col gap-1.5 flex-1">
+                    <label
+                      htmlFor="cms-google-site-verification"
+                      className="text-xs font-medium text-[#164234]"
+                    >
+                      Verifikasi Google Search Console (meta google-site-verification)
+                    </label>
+                    <input
+                      id="cms-google-site-verification"
+                      type="text"
+                      value={settingsForm.google_site_verification || ''}
+                      onChange={(e) =>
+                        updateSettingField('google_site_verification', e.target.value)
+                      }
+                      placeholder="Tempel token verifikasi HTML tag Google Search Console (opsional)"
+                      className="px-4 py-2 rounded-2xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                    />
+                    <span className="text-[11px] text-[#3E544B]">
+                      Otomatis disisipkan pada &lt;head&gt; SSR seluruh halaman publik agar Google Search Console dapat memverifikasi domain secara instan.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <a
+                      href="/sitemap.xml"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs transition-colors"
+                    >
+                      <Icon icon="mdi:sitemap-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                      <span>Lihat sitemap.xml</span>
+                    </a>
+                    <a
+                      href="/robots.txt"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-xs transition-colors"
+                    >
+                      <Icon icon="mdi:robot-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                      <span>Lihat robots.txt</span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* 3 Special Pages Hero Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {(
+                    [
+                      {
+                        key: 'page_berita_image' as const,
+                        label: 'Hero Halaman Berita (/semua-berita)',
+                        uploading: uploadingBeritaHero,
+                        onUpload: handleUploadBeritaHeroImage,
+                        alt: 'Pratinjau Hero Halaman Berita',
+                      },
+                      {
+                        key: 'page_404_image' as const,
+                        label: 'Hero Halaman 404 Not Found',
+                        uploading: uploading404Hero,
+                        onUpload: handleUpload404HeroImage,
+                        alt: 'Pratinjau Hero Halaman 404',
+                      },
+                      {
+                        key: 'page_login_image' as const,
+                        label: 'Hero Login CMS (/silahkanmasuk)',
+                        uploading: uploadingLoginHero,
+                        onUpload: handleUploadLoginHeroImage,
+                        alt: 'Pratinjau Hero Login CMS',
+                      },
+                    ] as const
+                  ).map((cfg) => {
+                    const currentVal = settingsForm[cfg.key] || '';
+                    return (
+                      <div
+                        key={cfg.key}
+                        className="flex flex-col gap-2.5 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-3.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[#164234] truncate">
+                            {cfg.label}
+                          </span>
+                          {currentVal.trim() && (
+                            <button
+                              type="button"
+                              onClick={() => updateSettingField(cfg.key, '')}
+                              className="px-2 py-0.5 rounded-full bg-white hover:bg-[#EAE3D2] text-[10px] text-[#9b2c2c] border border-[#C9A45A]/30 shrink-0 cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        <div className="aspect-[16/9] rounded-xl overflow-hidden border border-[#C9A45A]/30 bg-[#0B261D]">
+                          <img
+                            src={currentVal.trim() || DEFAULT_HERO_IMAGE}
+                            alt={cfg.alt}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsMediaPickerSearch('');
+                              setSettingsMediaPickerTarget(cfg.key);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white hover:bg-[#F6F3EC] border border-[#C9A45A]/40 text-[#164234] text-[11px] cursor-pointer transition-colors"
+                          >
+                            <Icon icon="mdi:image-multiple-outline" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                            <span>Pilih Media</span>
+                          </button>
+                          <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-[11px] cursor-pointer transition-colors">
+                            <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                            <span>{cfg.uploading ? 'Mengunggah...' : 'Unggah'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              disabled={cfg.uploading}
+                              onChange={(e) => void cfg.onUpload(e)}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={currentVal}
+                          onChange={(e) => updateSettingField(cfg.key, e.target.value)}
+                          placeholder="Default atau /api/media/..."
+                          className="px-3 py-2 rounded-xl bg-white border border-[#C9A45A]/30 text-xs text-[#164234] focus:outline-none focus:border-[#164234]"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Kontak & Lokasi */}
               <div className="rounded-3xl bg-white/80 border border-[#C9A45A]/25 p-5 sm:p-6 flex flex-col gap-4">
                 <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
-                  Kontak & Lokasi Resmi
+                  Kontak &amp; Lokasi Resmi
                 </span>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -6184,7 +7695,7 @@ export function CmsDashboard({
               <div className="lg:col-span-2 rounded-3xl bg-white/80 border border-[#C9A45A]/25 p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="md:col-span-2">
                   <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
-                    Visi Kelembagaan & Footer Website
+                    Visi Kelembagaan &amp; Footer Website
                   </span>
                 </div>
 
@@ -6252,7 +7763,374 @@ export function CmsDashboard({
                     className="px-4 py-2.5 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
                   />
                 </div>
+
+                <div className="md:col-span-2 flex flex-col gap-1.5">
+                  <label className="text-xs text-[#3E544B]">
+                    Teks Berjalan Footer (Marquee)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={settingsForm.footer_marquee_text || ''}
+                    onChange={(e) =>
+                      updateSettingField('footer_marquee_text', e.target.value)
+                    }
+                    placeholder="P2B UIN Salatiga. | PTN BLU. | Saga Water. | Klinik UIN SAGA. | Kemitraan."
+                    className="px-4 py-2.5 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                  />
+                  <span className="text-[11px] text-[#5B7268]">
+                    Pisahkan setiap frasa dengan tanda &ldquo;|&rdquo; atau baris baru. Jika
+                    dikosongkan, teks berjalan otomatis mengikuti nama unit dan daftar
+                    Layanan aktif di navigasi.
+                  </span>
+                </div>
+
+                {/* Tim Pengembang Dinamis (Popup Footer) */}
+                {(() => {
+                  const devMembers = parseDeveloperMembers(
+                    settingsForm.footer_developers_json,
+                    { keepEmpty: true }
+                  );
+                  const commitMembers = (next: DeveloperMember[]) => {
+                    updateSettingField('footer_developers_json', JSON.stringify(next));
+                  };
+                  const updateMemberField = (
+                    idx: number,
+                    field: keyof Omit<DeveloperMember, 'id'>,
+                    val: string
+                  ) => {
+                    const next = devMembers.map((m, i) =>
+                      i === idx ? { ...m, [field]: val } : m
+                    );
+                    commitMembers(next);
+                  };
+                  const addMember = () => {
+                    commitMembers([
+                      ...devMembers,
+                      {
+                        id: `dev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        nama: '',
+                        divisi: '',
+                        prodi: '',
+                        fakultas: '',
+                      },
+                    ]);
+                  };
+                  const removeMember = (idx: number) => {
+                    commitMembers(devMembers.filter((_, i) => i !== idx));
+                  };
+                  const moveMember = (idx: number, dir: -1 | 1) => {
+                    const targetIdx = idx + dir;
+                    if (targetIdx < 0 || targetIdx >= devMembers.length) return;
+                    const next = [...devMembers];
+                    const [moved] = next.splice(idx, 1);
+                    next.splice(targetIdx, 0, moved);
+                    commitMembers(next);
+                  };
+
+                  return (
+                    <div className="md:col-span-2 pt-4 mt-1 border-t border-[#C9A45A]/20 flex flex-col gap-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                            Popup Tim Pengembang (Footer)
+                          </span>
+                          <p className="text-xs text-[#3E544B]">
+                            Atur judul tombol footer dan daftar anggota Tim Pengembang (Nama, Divisi, Prodi, Fakultas) yang tampil saat diklik. Jangan lupa klik <strong>Simpan Pengaturan</strong> setelah mengubah.
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              commitMembers(
+                                DEFAULT_DEVELOPER_MEMBERS.map((item) => ({ ...item }))
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FAF8F3] hover:bg-[#EAE3D2] text-[#3E544B] border border-[#C9A45A]/30 text-xs transition-colors cursor-pointer"
+                          >
+                            <Icon icon="mdi:restore" className="w-3.5 h-3.5 text-[#8F6D26]" />
+                            <span>Reset Template</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={addMember}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs transition-colors cursor-pointer"
+                          >
+                            <Icon icon="mdi:plus" className="w-3.5 h-3.5 text-[#F4D993]" />
+                            <span>Tambah Anggota</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs text-[#3E544B]">
+                            Teks Tombol / Judul Popup Footer
+                          </label>
+                          <input
+                            type="text"
+                            value={settingsForm.footer_developers_label || ''}
+                            onChange={(e) =>
+                              updateSettingField('footer_developers_label', e.target.value)
+                            }
+                            placeholder="Tim Pengembang"
+                            className="px-4 py-2 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs text-[#3E544B]">
+                            Subjudul Popup Tim Pengembang
+                          </label>
+                          <input
+                            type="text"
+                            value={settingsForm.footer_developers_subtitle || ''}
+                            onChange={(e) =>
+                              updateSettingField(
+                                'footer_developers_subtitle',
+                                e.target.value
+                              )
+                            }
+                            placeholder="Daftar tim pengembang website dan sistem informasi P2B UIN Salatiga."
+                            className="px-4 py-2 rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                          />
+                        </div>
+                      </div>
+
+                      {devMembers.length > 0 ? (
+                        <div className="flex flex-col gap-3">
+                          {devMembers.map((member, idx) => (
+                            <div
+                              key={member.id || `cms-dev-${idx}`}
+                              className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-3.5 flex flex-col gap-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-[#164234]">
+                                  Anggota #{idx + 1}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0}
+                                    onClick={() => moveMember(idx, -1)}
+                                    title="Pindah ke atas"
+                                    className="w-7 h-7 rounded-full bg-white border border-[#C9A45A]/25 hover:bg-[#EAE3D2] text-[#164234] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Icon icon="mdi:chevron-up" className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === devMembers.length - 1}
+                                    onClick={() => moveMember(idx, 1)}
+                                    title="Pindah ke bawah"
+                                    className="w-7 h-7 rounded-full bg-white border border-[#C9A45A]/25 hover:bg-[#EAE3D2] text-[#164234] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Icon icon="mdi:chevron-down" className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeMember(idx)}
+                                    title="Hapus anggota"
+                                    className="w-7 h-7 rounded-full bg-white border border-[#9b2c2c]/25 hover:bg-[#9b2c2c]/10 text-[#9b2c2c] flex items-center justify-center transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-[#5B7268]">Nama</label>
+                                  <input
+                                    type="text"
+                                    value={member.nama}
+                                    onChange={(e) =>
+                                      updateMemberField(idx, 'nama', e.target.value)
+                                    }
+                                    placeholder="Nama lengkap"
+                                    className="px-3 py-2 rounded-xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                                  />
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-[#5B7268]">Divisi</label>
+                                  <input
+                                    type="text"
+                                    value={member.divisi}
+                                    onChange={(e) =>
+                                      updateMemberField(idx, 'divisi', e.target.value)
+                                    }
+                                    placeholder="Contoh: UI/UX & Frontend"
+                                    className="px-3 py-2 rounded-xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                                  />
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-[#5B7268]">Prodi</label>
+                                  <input
+                                    type="text"
+                                    value={member.prodi}
+                                    onChange={(e) =>
+                                      updateMemberField(idx, 'prodi', e.target.value)
+                                    }
+                                    placeholder="Program Studi"
+                                    className="px-3 py-2 rounded-xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                                  />
+                                </div>
+                                <div className="flex flex-col gap-1">
+                                  <label className="text-[11px] text-[#5B7268]">Fakultas</label>
+                                  <input
+                                    type="text"
+                                    value={member.fakultas}
+                                    onChange={(e) =>
+                                      updateMemberField(idx, 'fakultas', e.target.value)
+                                    }
+                                    placeholder="Nama Fakultas"
+                                    className="px-3 py-2 rounded-xl bg-white border border-[#C9A45A]/30 text-xs sm:text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-[#FAF8F3] border border-dashed border-[#C9A45A]/35 p-4 text-center text-xs text-[#5B7268]">
+                          Daftar anggota kosong. Klik &ldquo;Tambah Anggota&rdquo; untuk menambahkan anggota tim pengembang baru.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
+
+              {/* Fitur Backup Data SQL (MariaDB Dump) */}
+              {canManageSqlBackup && (
+                <div className="lg:col-span-2 rounded-3xl bg-white/85 border border-[#C9A45A]/30 p-5 sm:p-6 flex flex-col gap-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#C9A45A]/20 pb-4">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                        Pemeliharaan Basis Data · MariaDB Dump
+                      </span>
+                      <h3 className="text-lg sm:text-xl font-normal text-[#164234]">
+                        Backup Data SQL (.sql)
+                      </h3>
+                      <p className="text-xs text-[#3E544B]">
+                        Unduh cadangan lengkap struktur tabel (`CREATE TABLE`) dan data (`INSERT INTO`) database <strong>{sqlBackupInfo?.databaseName || dbInfo?.name || 'p2b'}</strong> dalam format file `.sql` yang siap dipulihkan ke MariaDB / phpMyAdmin.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={sqlBackupLoading}
+                        onClick={() => void loadSqlBackupInfo()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#FAF8F3] hover:bg-[#EAE3D2] text-[#164234] border border-[#C9A45A]/35 text-xs transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-[#8F6D26] ${sqlBackupLoading ? 'animate-spin' : ''}`} />
+                        <span>Segarkan Info</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sqlBackupDownloading}
+                        onClick={() => void handleDownloadSqlBackup()}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs transition-colors cursor-pointer disabled:opacity-60"
+                      >
+                        <Icon icon="mdi:database-export-outline" className="w-4 h-4 text-[#F4D993]" />
+                        <span>
+                          {sqlBackupDownloading ? 'Membuat File .SQL...' : 'Unduh Backup .SQL'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {sqlBackupError && (
+                    <div
+                      role="alert"
+                      className="px-4 py-2.5 rounded-2xl bg-[#9b2c2c]/10 border border-[#9b2c2c]/25 text-xs text-[#9b2c2c]"
+                    >
+                      {sqlBackupError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <label className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-3.5 flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sqlIncludeMedia}
+                        onChange={(e) => setSqlIncludeMedia(e.target.checked)}
+                        className="w-4 h-4 mt-0.5 accent-[#164234] shrink-0"
+                      />
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-xs font-medium text-[#164234]">
+                          Sertakan Data Media &amp; Berkas (BLOB)
+                        </span>
+                        <span className="text-[11px] text-[#3E544B]">
+                          Mencakup gambar pustaka media dan dokumen PDF (`cms_media`, `cms_magang_applicant_files`). Matikan untuk backup teks cepat berukuran ringan.
+                        </span>
+                      </div>
+                    </label>
+
+                    {user.role === 'super_admin' ? (
+                      <label className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-3.5 flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sqlIncludeAuth}
+                          onChange={(e) => setSqlIncludeAuth(e.target.checked)}
+                          className="w-4 h-4 mt-0.5 accent-[#164234] shrink-0"
+                        />
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-[#164234]">
+                            Sertakan Tabel Akun, Sesi &amp; Audit Login (Super Admin)
+                          </span>
+                          <span className="text-[11px] text-[#3E544B]">
+                            Secara default hanya mengekspor struktur tabel kredensial demi keamanan. Centang hanya untuk migrasi server penuh.
+                          </span>
+                        </div>
+                      </label>
+                    ) : (
+                      <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/20 p-3.5 flex items-start gap-2.5 text-[11px] text-[#3E544B]">
+                        <Icon icon="mdi:shield-lock-outline" className="w-4 h-4 text-[#8F6D26] shrink-0 mt-0.5" />
+                        <span>
+                          Demi keamanan kredensial, data baris pada tabel akun dan sesi login tidak disertakan pada backup peran Admin (hanya struktur tabelnya).
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {sqlBackupInfo && (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#3E544B]">
+                        <span>
+                          Terdeteksi <strong>{sqlBackupInfo.tables.length}</strong> tabel aktif · estimasi <strong>{sqlBackupInfo.totalRows.toLocaleString('id-ID')}</strong> baris · <strong>{formatBytes(sqlBackupInfo.totalBytes) || '0 B'}</strong>
+                        </span>
+                        <span className="text-[11px] text-[#8F6D26]">
+                          Format: UTF-8 · InnoDB · Hex-safe BLOB
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
+                        {sqlBackupInfo.tables.map((t) => (
+                          <div
+                            key={t.name}
+                            className="rounded-xl bg-[#FAF8F3] border border-[#C9A45A]/20 px-3 py-2 flex flex-col gap-0.5"
+                          >
+                            <span className="text-[11px] font-medium text-[#164234] truncate" title={t.name}>
+                              {t.name}
+                            </span>
+                            <span className="text-[10px] text-[#3E544B]">
+                              {t.rows.toLocaleString('id-ID')} baris ·{' '}
+                              {formatBytes(t.dataBytes + t.indexBytes) || '< 1 KB'}
+                              {t.isMediaTable && !sqlIncludeMedia
+                                ? ' (skema)'
+                                : t.isAuthTable && !(user.role === 'super_admin' && sqlIncludeAuth)
+                                  ? ' (skema)'
+                                  : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </form>
         )}
@@ -6262,61 +8140,329 @@ export function CmsDashboard({
         )}
 
         {activeTab === 'security' && (
-          <form
-            onSubmit={handlePasswordChange}
-            className="max-w-lg rounded-[1.5rem] md:rounded-[2.5rem] bg-white/65 backdrop-blur-xl border border-[#C9A45A]/30 p-6 sm:p-8 flex flex-col gap-4"
-          >
-            <span className="text-xs uppercase tracking-[0.14em] text-[#8F6D26]">
-              Profil: {user.roleLabel || roleMeta.label}
-            </span>
-            <h2 className="text-2xl font-normal text-[#164234]">
-              Ubah Password Akun CMS
-            </h2>
-            <p className="text-xs sm:text-sm text-[#3E544B]">
-              Disarankan mengganti password secara berkala demi keamanan akun {user.displayName}.
-            </p>
+          <div className="flex flex-col gap-6">
+            <form
+              onSubmit={handlePasswordChange}
+              className="max-w-lg rounded-[1.5rem] md:rounded-[2.5rem] bg-white/65 backdrop-blur-xl border border-[#C9A45A]/30 p-6 sm:p-8 flex flex-col gap-4"
+            >
+              <span className="text-xs uppercase tracking-[0.14em] text-[#8F6D26]">
+                Profil: {user.roleLabel || roleMeta.label}
+              </span>
+              <h2 className="text-2xl font-normal text-[#164234]">
+                Ubah Password Akun CMS
+              </h2>
+              <p className="text-xs sm:text-sm text-[#3E544B]">
+                Disarankan mengganti password secara berkala demi keamanan akun {user.displayName}.
+              </p>
 
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="Password saat ini"
-              className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
-            />
-            <input
-              type="password"
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Password baru (min. 6 karakter)"
-              className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
-            />
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Konfirmasi password baru"
-              className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
-            />
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Password saat ini"
+                className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+              />
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Password baru (min. 6 karakter)"
+                className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+              />
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Konfirmasi password baru"
+                className="px-4 py-3 rounded-2xl bg-white/90 border border-[#C9A45A]/30 text-sm text-[#164234] focus:outline-none focus:border-[#164234]"
+              />
 
-            {passwordStatus && (
-              <div
-                className={`px-4 py-2.5 rounded-2xl text-xs ${
-                  passwordStatus.type === 'ok'
-                    ? 'bg-[#164234]/10 text-[#164234]'
-                    : 'bg-[#9b2c2c]/10 text-[#9b2c2c]'
-                }`}
+              {passwordStatus && (
+                <div
+                  className={`px-4 py-2.5 rounded-2xl text-xs ${
+                    passwordStatus.type === 'ok'
+                      ? 'bg-[#164234]/10 text-[#164234]'
+                      : 'bg-[#9b2c2c]/10 text-[#9b2c2c]'
+                  }`}
+                >
+                  {passwordStatus.msg}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="px-6 py-3 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-sm transition-colors cursor-pointer w-fit"
               >
-                {passwordStatus.msg}
+                Simpan Password Baru
+              </button>
+            </form>
+
+            {canViewLoginLogs && (
+              <div className="rounded-[1.5rem] md:rounded-[2.5rem] bg-white/70 backdrop-blur-xl border border-[#C9A45A]/30 p-5 sm:p-7 flex flex-col gap-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#C9A45A]/20 pb-4">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs uppercase tracking-[0.14em] text-[#8F6D26]">
+                      Audit Keamanan · Database Login Logs
+                    </span>
+                    <h3 className="text-xl sm:text-2xl font-normal text-[#164234]">
+                      Riwayat Aktivitas Login CMS
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[#3E544B]">
+                      Seluruh percobaan login yang berhasil, gagal, maupun diblokir rate limiter dicatat beserta waktu dan alamat IP.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={exportingLoginFormat !== null}
+                      onClick={() => void handleExportLoginLogs('csv')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/45 text-xs transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#8F6D26]" />
+                      <span>{exportingLoginFormat === 'csv' ? 'Mengekspor...' : 'Export CSV'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingLoginFormat !== null}
+                      onClick={() => void handleExportLoginLogs('json')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white hover:bg-[#FAF8F3] text-[#164234] border border-[#C9A45A]/45 text-xs transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#8F6D26]" />
+                      <span>{exportingLoginFormat === 'json' ? 'Mengekspor...' : 'Export JSON'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClearLoginOpen((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#9b2c2c]/10 hover:bg-[#9b2c2c] text-[#9b2c2c] hover:text-white border border-[#9b2c2c]/25 text-xs transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Bersihkan Log</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loginLogsLoading}
+                      onClick={() => void loadLoginLogs()}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#164234] hover:bg-[#1E5644] disabled:opacity-60 text-[#F6F3EC] text-xs sm:text-sm transition-colors cursor-pointer w-fit shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 text-[#F4D993] ${loginLogsLoading ? 'animate-spin' : ''}`} />
+                      <span>{loginLogsLoading ? 'Memuat...' : 'Muat Ulang Log'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {clearLoginOpen && (
+                  <div className="rounded-2xl bg-[#9b2c2c]/5 border border-[#9b2c2c]/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-xs font-medium text-[#9b2c2c]">
+                        Bersihkan Riwayat Aktivitas Login
+                      </span>
+                      <span className="text-xs text-[#3E544B]">
+                        Pilih cakupan penghapusan log login dari database.
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <select
+                        value={clearLoginScope}
+                        onChange={(e) =>
+                          setClearLoginScope(
+                            e.target.value as 'all' | 'older_than_7d' | 'older_than_30d' | 'failed_only'
+                          )
+                        }
+                        className="px-3 py-2 rounded-xl bg-white border border-[#9b2c2c]/30 text-xs text-[#164234] focus:outline-none"
+                      >
+                        <option value="all">Semua Log Login</option>
+                        <option value="failed_only">Hanya Login Gagal</option>
+                        <option value="older_than_7d">Log &gt; 7 Hari</option>
+                        <option value="older_than_30d">Log &gt; 30 Hari</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setClearLoginOpen(false)}
+                        className="px-3.5 py-2 rounded-full bg-white text-[#3E544B] border border-[#C9A45A]/30 text-xs cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingLogin}
+                        onClick={() => void handleClearLoginLogs()}
+                        className="px-4 py-2 rounded-full bg-[#9b2c2c] hover:bg-[#7d2020] disabled:opacity-60 text-white text-xs cursor-pointer"
+                      >
+                        {clearingLogin ? 'Membersihkan...' : 'Ya, Bersihkan'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {loginLogSummary && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                      <span className="text-[11px] uppercase tracking-wider text-[#3E544B]">
+                        Percobaan (24 Jam)
+                      </span>
+                      <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                        {loginLogSummary.totalAttempts24h}
+                      </span>
+                    </div>
+                    <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                      <span className="text-[11px] uppercase tracking-wider text-[#3E544B]">
+                        Login Berhasil
+                      </span>
+                      <span className="text-2xl font-normal tabular-nums text-[#164234]">
+                        {loginLogSummary.success24h}
+                      </span>
+                    </div>
+                    <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                      <span className="text-[11px] uppercase tracking-wider text-[#9b2c2c]">
+                        Login Gagal
+                      </span>
+                      <span className="text-2xl font-normal tabular-nums text-[#9b2c2c]">
+                        {loginLogSummary.failed24h}
+                      </span>
+                    </div>
+                    <div className="rounded-2xl bg-[#FAF8F3] border border-[#C9A45A]/25 p-4 flex flex-col gap-1">
+                      <span className="text-[11px] uppercase tracking-wider text-[#8F6D26]">
+                        Diblokir Rate Limit
+                      </span>
+                      <span className="text-2xl font-normal tabular-nums text-[#8F6D26]">
+                        {loginLogSummary.rateLimited24h}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {loginLogSummary && loginLogSummary.suspiciousIps.length > 0 && (
+                  <div className="rounded-2xl bg-[#9b2c2c]/10 border border-[#9b2c2c]/25 p-4 flex flex-col gap-2">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-[#9b2c2c]">
+                      <Icon icon="mdi:alert-outline" className="w-4 h-4 shrink-0" />
+                      <span>
+                        Deteksi Aktivitas Mencurigakan (3+ Percobaan Gagal dalam 24 Jam Terakhir)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {loginLogSummary.suspiciousIps.map((item) => (
+                        <button
+                          key={item.ipAddress}
+                          type="button"
+                          onClick={() => setLoginLogSearch(item.ipAddress)}
+                          className="px-3 py-1.5 rounded-xl bg-white border border-[#9b2c2c]/25 text-xs text-[#9b2c2c] hover:bg-[#FAF8F3] cursor-pointer"
+                        >
+                          IP {item.ipAddress} · {item.failedCount}x gagal
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {([
+                      { key: 'all', label: 'Semua Status' },
+                      { key: 'failed', label: 'Gagal / Diblokir' },
+                      { key: 'success', label: 'Berhasil' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setLoginLogStatusFilter(opt.key)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs transition-colors cursor-pointer ${
+                          loginLogStatusFilter === opt.key
+                            ? 'bg-[#164234] text-[#F6F3EC]'
+                            : 'bg-[#FAF8F3] text-[#3E544B] border border-[#C9A45A]/25 hover:border-[#164234]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-white border border-[#C9A45A]/30 w-full sm:w-72">
+                    <Icon icon="mdi:magnify" className="w-4 h-4 text-[#8F6D26] shrink-0" />
+                    <input
+                      type="text"
+                      value={loginLogSearch}
+                      onChange={(e) => setLoginLogSearch(e.target.value)}
+                      placeholder="Cari username, IP address, alasan..."
+                      className="w-full bg-transparent text-xs sm:text-sm text-[#164234] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {loginLogsError && (
+                  <div className="px-4 py-2.5 rounded-2xl bg-[#9b2c2c]/10 border border-[#9b2c2c]/25 text-xs text-[#9b2c2c]">
+                    {loginLogsError}
+                  </div>
+                )}
+
+                {loginLogsLoading ? (
+                  <div className="py-10 text-center text-xs text-[#3E544B]">
+                    Memuat catatan aktivitas login...
+                  </div>
+                ) : loginLogs.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[#3E544B]">
+                    Belum ada catatan percobaan login yang sesuai dengan filter.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border border-[#C9A45A]/25 rounded-2xl bg-white/85">
+                    <table className="w-full text-left border-collapse min-w-[720px]">
+                      <thead>
+                        <tr className="border-b border-[#C9A45A]/20 bg-[#FAF8F3] text-[11px] uppercase tracking-wider text-[#8F6D26]">
+                          <th className="py-3 px-4 font-medium">Waktu (WIB)</th>
+                          <th className="py-3 px-4 font-medium">Status</th>
+                          <th className="py-3 px-4 font-medium">Akun / Identifier</th>
+                          <th className="py-3 px-4 font-medium">Alamat IP</th>
+                          <th className="py-3 px-4 font-medium">Metode</th>
+                          <th className="py-3 px-4 font-medium">Keterangan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#C9A45A]/15 text-xs text-[#164234]">
+                        {loginLogs.map((log) => {
+                          const timeLabel = new Intl.DateTimeFormat('id-ID', {
+                            timeZone: 'Asia/Jakarta',
+                            dateStyle: 'medium',
+                            timeStyle: 'medium',
+                          }).format(new Date(log.createdAt));
+
+                          return (
+                            <tr key={log.id} className="hover:bg-[#FAF8F3]/70">
+                              <td className="py-3 px-4 whitespace-nowrap tabular-nums text-[#3E544B]">
+                                {timeLabel}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium ${
+                                    log.status === 'success'
+                                      ? 'bg-[#164234]/10 text-[#164234]'
+                                      : 'bg-[#9b2c2c]/10 text-[#9b2c2c]'
+                                  }`}
+                                >
+                                  {log.status === 'success' ? 'Berhasil' : 'Gagal'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-medium break-all">
+                                {log.identifier}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-[11px] whitespace-nowrap">
+                                {log.ipAddress}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap text-[#3E544B]">
+                                {log.authMethod}
+                              </td>
+                              <td className="py-3 px-4 text-[#3E544B] max-w-[280px]">
+                                <div className="truncate" title={`${log.reason}${log.userAgent ? ` · ${log.userAgent}` : ''}`}>
+                                  {log.reason || '-'}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             )}
-
-            <button
-              type="submit"
-              className="px-6 py-3 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-sm transition-colors cursor-pointer w-fit"
-            >
-              Simpan Password Baru
-            </button>
-          </form>
+          </div>
         )}
           </>
         )}
@@ -7629,6 +9775,158 @@ export function CmsDashboard({
                   Tutup
                 </button>
               </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Pustaka Media Picker Modal (Logo P2B Web, Favicon & Hero) */}
+      <AnimatePresence>
+        {settingsMediaPickerTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setSettingsMediaPickerTarget(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0E2A21]/35 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={{ duration: 0.2 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-3xl max-h-[85vh] rounded-3xl bg-[#FAF8F3] border border-[#C9A45A]/35 p-6 sm:p-7 text-[#164234] shadow-xl relative flex flex-col gap-4"
+            >
+              <button
+                type="button"
+                onClick={() => setSettingsMediaPickerTarget(null)}
+                aria-label="Tutup pemilih media"
+                className="absolute top-5 right-5 w-8 h-8 rounded-full bg-[rgba(22,66,52,0.08)] flex items-center justify-center cursor-pointer"
+              >
+                <Icon icon="mdi:close" className="w-4 h-4" />
+              </button>
+
+              <div className="flex flex-col gap-1 pr-10">
+                <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                  Pustaka Media MariaDB
+                </span>
+                <h3 className="text-xl font-normal tracking-tight">
+                  {settingsMediaPickerTarget === 'header_logo_url'
+                    ? 'Pilih atau Unggah Logo Utama P2B Web'
+                    : settingsMediaPickerTarget === 'site_favicon_url'
+                      ? 'Pilih atau Unggah Logo Favicon Browser'
+                      : settingsMediaPickerTarget === 'site_og_image_url'
+                        ? 'Pilih atau Unggah Gambar OpenGraph (Maks 200 KB)'
+                        : settingsMediaPickerTarget === 'page_berita_image'
+                          ? 'Pilih atau Unggah Hero Halaman Berita'
+                          : settingsMediaPickerTarget === 'page_404_image'
+                            ? 'Pilih atau Unggah Hero Halaman 404'
+                            : settingsMediaPickerTarget === 'page_login_image'
+                              ? 'Pilih atau Unggah Hero Login CMS'
+                              : 'Pilih atau Unggah Gambar Latar Hero'}
+                </h3>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-white border border-[#C9A45A]/30 w-full sm:w-80">
+                  <Icon icon="mdi:magnify" className="w-4 h-4 text-[#B89242] shrink-0" />
+                  <input
+                    type="search"
+                    value={settingsMediaPickerSearch}
+                    onChange={(e) => setSettingsMediaPickerSearch(e.target.value)}
+                    placeholder="Cari nama berkas media..."
+                    className="w-full bg-transparent text-xs sm:text-sm text-[#164234] focus:outline-none"
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[#164234] hover:bg-[#1E5644] text-[#F6F3EC] text-xs cursor-pointer transition-colors w-fit shrink-0">
+                  <Icon icon="mdi:upload-outline" className="w-3.5 h-3.5 text-[#F4D993]" />
+                  <span>{uploadingPickerMedia ? 'Mengunggah...' : 'Unggah Berkas Baru'}</span>
+                  <input
+                    type="file"
+                    accept={
+                      settingsMediaPickerTarget === 'site_favicon_url'
+                        ? 'image/png,image/webp,image/svg+xml,image/jpeg,image/gif,image/x-icon,image/vnd.microsoft.icon,.ico'
+                        : 'image/*'
+                    }
+                    disabled={uploadingPickerMedia}
+                    onChange={(e) => void handleUploadPickerMedia(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              {(() => {
+                const q = settingsMediaPickerSearch.trim().toLowerCase();
+                const pickerImages = mediaItems.filter((item) => {
+                  if (!item.mimeType.startsWith('image/')) return false;
+                  if (!q) return true;
+                  return (
+                    item.originalName.toLowerCase().includes(q) ||
+                    (item.altText || '').toLowerCase().includes(q)
+                  );
+                });
+
+                if (pickerImages.length === 0) {
+                  return (
+                    <div className="rounded-2xl bg-white border border-[#C9A45A]/25 p-8 text-center text-xs sm:text-sm text-[#3E544B]">
+                      {mediaItems.some((m) => m.mimeType.startsWith('image/'))
+                        ? 'Tidak ada berkas gambar yang sesuai dengan pencarian.'
+                        : 'Belum ada gambar tersimpan di Pustaka Media. Gunakan tombol "Unggah Berkas Baru" di atas.'}
+                    </div>
+                  );
+                }
+
+                const currentVal = settingsForm[settingsMediaPickerTarget] || '';
+
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 overflow-y-auto pr-1 max-h-[52vh]">
+                    {pickerImages.map((item) => {
+                      const isSelected = currentVal === item.url;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            updateSettingField(settingsMediaPickerTarget, item.url);
+                            setSettingsMediaPickerTarget(null);
+                            setSettingsMediaPickerSearch('');
+                          }}
+                          className={`group rounded-2xl p-2.5 text-left border transition-colors cursor-pointer flex flex-col gap-2 ${
+                            isSelected
+                              ? 'bg-[#EAE3D2] border-[#164234] ring-2 ring-[#164234]/20'
+                              : 'bg-white border-[#C9A45A]/25 hover:border-[#164234]'
+                          }`}
+                        >
+                          <div
+                            className={`h-24 w-full rounded-xl overflow-hidden flex items-center justify-center p-2 ${
+                              settingsMediaPickerTarget === 'header_logo_url'
+                                ? 'bg-[#0B261D]'
+                                : 'bg-[#F6F3EC]'
+                            }`}
+                          >
+                            <img
+                              src={item.url}
+                              alt={item.altText || item.originalName}
+                              referrerPolicy="no-referrer"
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          </div>
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <span className="text-xs font-medium text-[#164234] truncate">
+                              {item.originalName}
+                            </span>
+                            <span className="text-[10px] text-[#3E544B] truncate">
+                              {formatBytes(item.sizeBytes) || item.mimeType}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </motion.div>
           </motion.div>
         )}

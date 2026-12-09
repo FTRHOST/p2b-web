@@ -125,14 +125,18 @@ export function Navbar({
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
 
   const getChildrenFor = (parentId: number) => {
-    if (parentId === 8 && Array.isArray(tarifItems)) {
+    const parentItem = topLevelItems.find((p) => p.id === parentId);
+    const isTarifParent =
+      parentId === 8 ||
+      normalizeTargetPath(parentItem?.target || '') === '/tarif-layanan';
+    if (isTarifParent && Array.isArray(tarifItems)) {
       return tarifItems
         .filter((t) => t.isActive !== false)
         .slice()
         .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
         .map<CmsNavItem>((t, idx) => ({
           id: 80000 + (t.id || idx + 1),
-          parentId: 8,
+          parentId,
           label: t.navLabel,
           subtitle: t.docNumber || t.shortLabel,
           actionType: 'page',
@@ -189,7 +193,8 @@ export function Navbar({
     }
 
     if (item.actionType === 'modal_service') {
-      onNavigateTarget('/');
+      const customTarget = item.target.trim();
+      onNavigateTarget(customTarget || '/');
       return;
     }
 
@@ -213,23 +218,48 @@ export function Navbar({
     onNavigateTarget(target);
   };
 
+  const resolveItemHref = (item: CmsNavItem): string | null => {
+    if (item.actionType === 'modal_contact') return null;
+    const raw = item.target.trim();
+    if (/^(javascript|data|vbscript):/i.test(raw)) return '/';
+    if (item.actionType === 'modal_service') {
+      if (!raw) return '/';
+      return /^(https?:\/\/|mailto:|tel:)/i.test(raw) || raw.startsWith('/') || raw.startsWith('#')
+        ? raw
+        : `/${raw}`;
+    }
+    if (!raw) return item.actionType === 'dropdown' ? null : '/';
+    if (/^(https?:\/\/|mailto:|tel:)/i.test(raw) || raw.startsWith('/') || raw.startsWith('#')) {
+      return raw;
+    }
+    return `/${raw}`;
+  };
+
   const renderExternalLinkOrButton = (
     item: CmsNavItem,
     className: string,
     children: React.ReactNode
   ) => {
-    const isExternalNewTab =
-      item.openNewTab && /^(https?:\/\/|mailto:|tel:)/i.test(item.target.trim());
+    const href = resolveItemHref(item);
+    const shouldOpenNewTab = Boolean(item.openNewTab && href);
 
-    if (isExternalNewTab) {
+    if (href) {
       return (
         <a
-          href={item.target.trim()}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => {
-            setOpenDropdownId(null);
-            setMobileMenuOpen(false);
+          href={href}
+          target={shouldOpenNewTab ? '_blank' : undefined}
+          rel={shouldOpenNewTab ? 'noopener noreferrer' : undefined}
+          onClick={(e) => {
+            if (shouldOpenNewTab) {
+              setOpenDropdownId(null);
+              setMobileMenuOpen(false);
+              return;
+            }
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+              return;
+            }
+            e.preventDefault();
+            executeNavAction(item);
           }}
           className={className}
         >
@@ -252,6 +282,11 @@ export function Navbar({
   const ctaIsExternal =
     resolvedCtaAction === 'url' &&
     /^(https?:\/\/|mailto:|tel:)/i.test(resolvedCtaTarget);
+  const ctaIsInternalLink =
+    resolvedCtaAction === 'url' &&
+    !ctaIsExternal &&
+    Boolean(resolvedCtaTarget.trim());
+  const logoHref = resolvedLogoTarget || '/';
 
   return (
     <>
@@ -271,9 +306,15 @@ export function Navbar({
         >
           {/* Desktop Left: Unboxed Logo */}
           <div className="flex-1 hidden md:flex items-center">
-            <button
-              type="button"
-              onClick={handleDirectLogo}
+            <a
+              href={logoHref}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                  return;
+                }
+                e.preventDefault();
+                handleDirectLogo();
+              }}
               aria-label={resolvedBrandText}
               className="inline-flex items-center bg-transparent border-0 p-0 cursor-pointer shrink-0 hover:opacity-90 transition-opacity"
             >
@@ -281,6 +322,9 @@ export function Navbar({
                 <img
                   src={resolvedLogoUrl}
                   alt={resolvedBrandText}
+                  width={144}
+                  height={40}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
                   className="h-9 lg:h-10 w-auto object-contain"
@@ -290,7 +334,7 @@ export function Navbar({
                   {resolvedBrandText}
                 </span>
               )}
-            </button>
+            </a>
           </div>
 
           {/* Desktop Center Dynamic Navigation */}
@@ -375,7 +419,7 @@ export function Navbar({
                                     <div className="text-xs font-normal text-[#164234] flex items-center justify-between">
                                       <span>{sub.label}</span>
                                       {subActive && (
-                                        <span className="text-[10px] text-[#8F6D26]">
+                                        <span className="text-[10px] text-[#785819]">
                                           Aktif
                                         </span>
                                       )}
@@ -413,9 +457,15 @@ export function Navbar({
                 <Icon icon="mdi:menu" className="w-4 h-4" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={handleDirectLogo}
+            <a
+              href={logoHref}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                  return;
+                }
+                e.preventDefault();
+                handleDirectLogo();
+              }}
               aria-label={resolvedBrandText}
               className="inline-flex items-center bg-transparent border-0 p-0 cursor-pointer shrink-0"
             >
@@ -423,6 +473,9 @@ export function Navbar({
                 <img
                   src={resolvedLogoUrl}
                   alt={resolvedBrandText}
+                  width={108}
+                  height={28}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setLogoFailed(true)}
                   className="h-7 w-auto object-contain"
@@ -432,7 +485,7 @@ export function Navbar({
                   {resolvedBrandText}
                 </span>
               )}
-            </button>
+            </a>
           </div>
 
           {/* Right: Dynamic CTA Pill */}
@@ -451,18 +504,31 @@ export function Navbar({
                 </div>
                 <span className="text-xs md:text-sm font-normal">{resolvedCtaLabel}</span>
               </motion.a>
+            ) : ctaIsInternalLink ? (
+              <motion.a
+                href={resolvedCtaTarget.trim()}
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                    return;
+                  }
+                  e.preventDefault();
+                  onNavigateTarget(resolvedCtaTarget);
+                }}
+                className="flex items-center bg-[#FAF8F3]/95 text-[#164234] rounded-full pl-2 pr-4 md:pr-6 py-1.5 md:py-2 gap-2 md:gap-3 border border-[#F4D993]/60 hover:bg-white transition-colors group cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+              >
+                <div className="bg-[#164234] p-1 md:p-1.5 rounded-full flex items-center justify-center">
+                  <Icon icon="mdi:arrow-top-right" className="w-4 h-4 md:w-5 md:h-5 text-[#F4D993]" />
+                </div>
+                <span className="text-xs md:text-sm font-normal">{resolvedCtaLabel}</span>
+              </motion.a>
             ) : (
               <motion.button
                 type="button"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => {
-                  if (resolvedCtaAction === 'url' && resolvedCtaTarget) {
-                    onNavigateTarget(resolvedCtaTarget);
-                  } else {
-                    handleOpenContact();
-                  }
-                }}
+                onClick={handleOpenContact}
                 className="flex items-center bg-[#FAF8F3]/95 text-[#164234] rounded-full pl-2 pr-4 md:pr-6 py-1.5 md:py-2 gap-2 md:gap-3 border border-[#F4D993]/60 hover:bg-white transition-colors group cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
               >
                 <div className="bg-[#164234] p-1 md:p-1.5 rounded-full flex items-center justify-center">
@@ -513,7 +579,7 @@ export function Navbar({
                             <span className="truncate">{item.label}</span>
                             <Icon
                               icon="mdi:chevron-down"
-                              className={`w-4 h-4 text-[#8F6D26] shrink-0 transition-transform duration-200 ${
+                              className={`w-4 h-4 text-[#785819] shrink-0 transition-transform duration-200 ${
                                 isExpanded ? 'rotate-180' : ''
                               }`}
                             />
@@ -544,7 +610,7 @@ export function Navbar({
                                             <div className="text-[13px] font-normal text-[#164234] flex items-center justify-between gap-2">
                                               <span className="break-words">{sub.label}</span>
                                               {subActive && (
-                                                <span className="text-[10px] text-[#8F6D26] shrink-0">
+                                                <span className="text-[10px] text-[#785819] shrink-0">
                                                   Aktif
                                                 </span>
                                               )}
@@ -575,7 +641,7 @@ export function Navbar({
                           <>
                             <span className="truncate">{item.label}</span>
                             {isActive && (
-                              <span className="text-[10px] text-[#8F6D26] shrink-0">
+                              <span className="text-[10px] text-[#785819] shrink-0">
                                 Aktif
                               </span>
                             )}
@@ -629,7 +695,7 @@ export function Navbar({
 
               {activeModal === 'contact' && (
                 <div className="relative z-10">
-                  <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                  <span className="text-xs uppercase tracking-wider text-[#785819]">
                     {resolvedBrandText}
                   </span>
                   <h2 className="text-2xl font-normal tracking-tight mt-1 mb-2">
@@ -644,30 +710,30 @@ export function Navbar({
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
                       <a
                         href={resolvedPhoneHref}
-                        className="inline-flex items-center gap-2 hover:text-[#8F6D26] transition-colors"
+                        className="inline-flex items-center gap-2 hover:text-[#785819] transition-colors"
                       >
-                        <Icon icon="mdi:phone-outline" className="w-4 h-4 text-[#8F6D26] shrink-0" />
+                        <Icon icon="mdi:phone-outline" className="w-4 h-4 text-[#785819] shrink-0" />
                         <span>{resolvedPhone}</span>
                       </a>
                       <a
                         href={resolvedWhatsappHref}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 hover:text-[#8F6D26] transition-colors"
+                        className="inline-flex items-center gap-2 hover:text-[#785819] transition-colors"
                       >
-                        <Icon icon="mdi:whatsapp" className="w-4 h-4 text-[#8F6D26] shrink-0" />
+                        <Icon icon="mdi:whatsapp" className="w-4 h-4 text-[#785819] shrink-0" />
                         <span>WhatsApp: {resolvedWhatsapp}</span>
                       </a>
                       <a
                         href={`mailto:${resolvedEmail}`}
-                        className="inline-flex items-center gap-2 hover:text-[#8F6D26] transition-colors"
+                        className="inline-flex items-center gap-2 hover:text-[#785819] transition-colors"
                       >
-                        <Icon icon="mdi:email-outline" className="w-4 h-4 text-[#8F6D26] shrink-0" />
+                        <Icon icon="mdi:email-outline" className="w-4 h-4 text-[#785819] shrink-0" />
                         <span>{resolvedEmail}</span>
                       </a>
                     </div>
                     <div className="flex items-start gap-2 text-xs text-[#3E544B] leading-relaxed pt-2.5 border-t border-[#C9A45A]/20">
-                      <Icon icon="mdi:map-marker-outline" className="w-4 h-4 text-[#8F6D26] shrink-0 mt-0.5" />
+                      <Icon icon="mdi:map-marker-outline" className="w-4 h-4 text-[#785819] shrink-0 mt-0.5" />
                       <span>{resolvedAddress}</span>
                     </div>
                   </div>

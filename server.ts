@@ -25,6 +25,33 @@ import {
 } from './src/lib/authRoles.ts';
 import { getEssentialSecurityHeaders } from './src/lib/securityHeaders.ts';
 import {
+  clearLoginLogs,
+  ensureLoginLogsTable,
+  extractClientIpFromHeaders,
+  fetchLoginLogs,
+  fetchLoginLogsForExport,
+  logLoginAttempt,
+  type LoginLogClearScope,
+} from './src/lib/loginAudit.ts';
+import {
+  clearActivityLogs,
+  ensureActivityLogsTable,
+  fetchActivityLogs,
+  fetchActivityLogsForExport,
+  logActivity,
+  type ActivityLogClearScope,
+} from './src/lib/activityAudit.ts';
+import {
+  buildCsvDocument,
+  clearApiRequestLogs,
+  ensureApiRequestLogsTable,
+  fetchApiRequestLogs,
+  fetchApiRequestLogsForExport,
+  fetchApiRequestSummary,
+  logApiRequest,
+  type ApiClearScope,
+} from './src/lib/apiRequestAudit.ts';
+import {
   BUILDER_PAGE_SLUGS,
   BUILDER_PAGE_SLUG_SET,
   HOME_BLOCK_TYPE_SET,
@@ -37,6 +64,7 @@ import {
   isValidTarifSlug,
   slugifyTarifLabel,
 } from './src/data/tarifDefaults.ts';
+import { defaultNavItems } from './src/data/defaultNav.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -323,6 +351,21 @@ async function resolveBetterAuthSession(req: Request): Promise<SessionPayload | 
   } catch {
     return null;
   }
+}
+
+async function logCmsRequestActivity(
+  req: AuthenticatedRequest,
+  actionType: string,
+  description: string
+): Promise<void> {
+  await logActivity({
+    userId: req.cmsUser?.userId || null,
+    username: req.cmsUser?.username || req.cmsUser?.displayName || 'System',
+    role: req.cmsUser?.role || 'admin',
+    actionType,
+    description,
+    req,
+  });
 }
 
 async function requireCmsAuth(
@@ -618,7 +661,100 @@ async function ensureDatabaseReady(): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
 
-    // Run Better Auth schema migrations & migrate legacy cms_users cleanly
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS cms_nav_items (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        parent_id INT NULL,
+        label VARCHAR(160) NOT NULL,
+        subtitle VARCHAR(255) NOT NULL DEFAULT '',
+        action_type ENUM('page', 'dropdown', 'modal_service', 'modal_contact', 'url') NOT NULL DEFAULT 'page',
+        target VARCHAR(1024) NOT NULL DEFAULT '',
+        description TEXT NOT NULL,
+        open_new_tab TINYINT(1) NOT NULL DEFAULT 0,
+        sort_order INT NOT NULL DEFAULT 100,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX idx_nav_parent_sort (parent_id, sort_order)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    const [navCountRows] = await pool.query<RowDataPacket[]>(
+      'SELECT COUNT(*) AS total FROM cms_nav_items'
+    );
+    const totalNavRows = Number(navCountRows[0]?.total || 0);
+    if (totalNavRows === 0) {
+      for (const nav of defaultNavItems) {
+        await pool.query(
+          `INSERT IGNORE INTO cms_nav_items
+            (id, parent_id, label, subtitle, action_type, target, description, open_new_tab, sort_order, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            nav.id,
+            nav.parentId,
+            nav.label,
+            nav.subtitle,
+            nav.actionType,
+            nav.target,
+            nav.description,
+            nav.openNewTab ? 1 : 0,
+            nav.sortOrder,
+            nav.isActive ? 1 : 0,
+          ]
+        );
+      }
+      await pool.query(
+        `INSERT INTO cms_site_settings (setting_key, setting_value)
+         VALUES ('nav_v2_saga_migrated', '1')
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`
+      );
+    } else {
+      const [migRows] = await pool.query<RowDataPacket[]>(
+        "SELECT setting_value FROM cms_site_settings WHERE setting_key = 'nav_v2_saga_migrated' LIMIT 1"
+      );
+      if (!migRows[0]) {
+        const [legacyRows] = await pool.query<RowDataPacket[]>(
+          "SELECT COUNT(*) AS cnt FROM cms_nav_items WHERE (label = 'Air Mineral' AND target = 'air-mineral') OR label = 'Gedung Auditorium'"
+        );
+        const [hasKerjasamaRows] = await pool.query<RowDataPacket[]>(
+          "SELECT COUNT(*) AS cnt FROM cms_nav_items WHERE target = '/kerjasama'"
+        );
+        const isLegacyPreSagaSeed =
+          Number(legacyRows[0]?.cnt || 0) > 0 && Number(hasKerjasamaRows[0]?.cnt || 0) === 0;
+        if (isLegacyPreSagaSeed) {
+          await pool.query('DELETE FROM cms_nav_items');
+          for (const nav of defaultNavItems) {
+            await pool.query(
+              `INSERT INTO cms_nav_items
+                (id, parent_id, label, subtitle, action_type, target, description, open_new_tab, sort_order, is_active)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                nav.id,
+                nav.parentId,
+                nav.label,
+                nav.subtitle,
+                nav.actionType,
+                nav.target,
+                nav.description,
+                nav.openNewTab ? 1 : 0,
+                nav.sortOrder,
+                nav.isActive ? 1 : 0,
+              ]
+            );
+          }
+        }
+        await pool.query(
+          `INSERT INTO cms_site_settings (setting_key, setting_value)
+           VALUES ('nav_v2_saga_migrated', '1')
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`
+        );
+      }
+    }
+
+    // Ensure login, activity & API request audit tables & run Better Auth schema migrations
+    await ensureLoginLogsTable();
+    await ensureActivityLogsTable();
+    await ensureApiRequestLogsTable();
     await runBetterAuthMigrationsAndSeed();
 
     // Seed news if empty
@@ -1069,6 +1205,99 @@ function mapTarifItemRow(row: RowDataPacket) {
   };
 }
 
+const NAV_ACTION_TYPE_SET = new Set([
+  'page',
+  'dropdown',
+  'modal_service',
+  'modal_contact',
+  'url',
+]);
+
+function isSafeNavTarget(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/[\r\n\0]/.test(trimmed)) return false;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return false;
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('#') ||
+    /^https?:\/\//i.test(trimmed) ||
+    /^mailto:/i.test(trimmed) ||
+    /^tel:/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return !/^[a-z0-9+.-]+:/i.test(trimmed);
+}
+
+function mapNavItemRow(row: RowDataPacket) {
+  const actionRaw = String(row.action_type || 'page');
+  const actionType = NAV_ACTION_TYPE_SET.has(actionRaw) ? actionRaw : 'page';
+  return {
+    id: Number(row.id),
+    parentId: row.parent_id !== null && row.parent_id !== undefined ? Number(row.parent_id) : null,
+    label: String(row.label || ''),
+    subtitle: String(row.subtitle || ''),
+    actionType,
+    target: String(row.target || ''),
+    description: String(row.description || ''),
+    openNewTab: Boolean(row.open_new_tab),
+    sortOrder: Number(row.sort_order),
+    isActive: Boolean(row.is_active),
+  };
+}
+
+const SQL_MEDIA_TABLES = new Set(['cms_media', 'cms_magang_applicant_files']);
+const SQL_AUTH_TABLES = new Set([
+  'user',
+  'session',
+  'account',
+  'verification',
+  'cms_users',
+  'cms_login_logs',
+]);
+
+function escapeSqlIdentifier(name: string): string {
+  return `\`${name.replace(/`/g, '``')}\``;
+}
+
+function formatSqlDate(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}`
+  );
+}
+
+function formatSqlValue(value: unknown): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    return buf.length === 0 ? "''" : `0x${buf.toString('hex')}`;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? 'NULL' : `'${formatSqlDate(value)}'`;
+  }
+  if (typeof value === 'boolean') {
+    return value ? '1' : '0';
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : 'NULL';
+  }
+  if (typeof value === 'bigint') {
+    return value.toString();
+  }
+  const str = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const escaped = str
+    .replace(/\\/g, '\\\\')
+    .replace(/\0/g, '\\0')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\x1a/g, '\\Z')
+    .replace(/'/g, "\\'");
+  return `'${escaped}'`;
+}
+
 function slugifyTitle(input: string): string {
   const base = input
     .toLowerCase()
@@ -1162,6 +1391,8 @@ async function getPublicDataVersion(): Promise<{
         (SELECT COUNT(*) FROM cms_builder_presets) AS bp_count,
         (SELECT COUNT(*) FROM cms_tarif_items) AS tarif_count,
         (SELECT COALESCE(MAX(updated_at), '1970-01-01') FROM cms_tarif_items) AS tarif_ts,
+        (SELECT COUNT(*) FROM cms_nav_items) AS nav_count,
+        (SELECT COALESCE(MAX(updated_at), '1970-01-01') FROM cms_nav_items) AS nav_ts,
         (SELECT COUNT(*) FROM cms_media) AS media_count
     `);
     const r = rows[0] || {};
@@ -1183,6 +1414,8 @@ async function getPublicDataVersion(): Promise<{
       r.bp_count,
       r.tarif_count,
       r.tarif_ts,
+      r.nav_count,
+      r.nav_ts,
       r.media_count,
     ].join('|');
     const hash = crypto.createHash('sha1').update(signature).digest('hex').slice(0, 12);
@@ -1211,6 +1444,7 @@ async function notifyCmsDataCommitted(
     | 'home_blocks'
     | 'builder_presets'
     | 'tarif_items'
+    | 'nav_items'
     | 'media'
     | 'settings',
   action: string,
@@ -1237,7 +1471,10 @@ async function notifyCmsDataCommitted(
 }
 
 async function startServer() {
-  await ensureDatabaseReady();
+  // Run DB setup in background so HTTP server binds and passes Cloud Run startup probes instantly
+  void ensureDatabaseReady().catch((err) => {
+    console.error('[P2B DB Init Background Error]:', err);
+  });
 
   const app = express();
   const server = http.createServer(app);
@@ -1328,12 +1565,14 @@ async function startServer() {
     bucketPrefix: string,
     maxRequests: number,
     windowMs: number,
-    message: string
+    message: string,
+    onLimitReached?: (req: Request, clientIp: string) => void
   ) => {
     return (req: Request, res: Response, next: NextFunction) => {
-      const clientIp =
-        (req.ip || req.socket.remoteAddress || 'unknown').trim().slice(0, 100) ||
-        'unknown';
+      const clientIp = extractClientIpFromHeaders(
+        req.headers,
+        req.ip || req.socket.remoteAddress || 'unknown'
+      );
       const key = `${bucketPrefix}:${clientIp}`;
       const now = Date.now();
       let entry = rateLimitBuckets.get(key);
@@ -1350,6 +1589,9 @@ async function startServer() {
 
       if (entry.count >= maxRequests) {
         const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+        if (onLimitReached) {
+          onLimitReached(req, clientIp);
+        }
         res.setHeader('Retry-After', String(retryAfterSec));
         res.status(429).json({ ok: false, message });
         return;
@@ -1364,7 +1606,31 @@ async function startServer() {
     'auth',
     15,
     15 * 60 * 1000,
-    'Terlalu banyak percobaan autentikasi. Silakan tunggu beberapa menit sebelum mencoba lagi.'
+    'Terlalu banyak percobaan autentikasi. Silakan tunggu beberapa menit sebelum mencoba lagi.',
+    (req, clientIp) => {
+      if (
+        req.path.startsWith('/api/auth/sign-in') ||
+        req.path === '/api/auth-setup/claim'
+      ) {
+        void logLoginAttempt({
+          identifier: '(dibatasi rate limit)',
+          status: 'failed',
+          authMethod: 'rate_limit',
+          reason: `Diblokir rate limiter (429 Too Many Requests) pada ${req.path}`,
+          ipAddress: clientIp,
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+        void logActivity({
+          userId: null,
+          username: '(rate-limited)',
+          role: 'unknown',
+          actionType: 'LOGIN_FAILED',
+          description: `Percobaan login diblokir rate limiter (429) pada ${req.path}`,
+          ipAddress: clientIp,
+          userAgent: String(req.headers['user-agent'] || ''),
+        });
+      }
+    }
   );
   const magangApplyRateLimiter = createRateLimiter(
     'magang_apply',
@@ -1378,14 +1644,63 @@ async function startServer() {
     60 * 1000,
     'Permintaan data kerjasama terlalu cepat. Silakan tunggu sebentar.'
   );
+  const cmsUploadRateLimiter = createRateLimiter(
+    'cms_upload',
+    60,
+    15 * 60 * 1000,
+    'Terlalu banyak unggahan berkas dalam waktu singkat. Silakan tunggu beberapa menit.'
+  );
+
+  // Audit and collect statistics for all website API requests (successes, failures, suspicious probes)
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const startedAt = Date.now();
+    const originalUrl = req.originalUrl || `/api${req.path || ''}`;
+    const qIdx = originalUrl.indexOf('?');
+    const originalPath = qIdx >= 0 ? originalUrl.slice(0, qIdx) : originalUrl;
+    const rawQuery = qIdx >= 0 ? originalUrl.slice(qIdx + 1) : '';
+
+    res.on('finish', () => {
+      if (!dbReady) return;
+      if (originalPath === '/api/public/version' && res.statusCode < 400) {
+        return;
+      }
+      if (
+        (originalPath === '/api/cms/api-logs' ||
+          originalPath === '/api/cms/api-logs/summary' ||
+          originalPath === '/api/cms/api-logs/clear') &&
+        res.statusCode < 400
+      ) {
+        return;
+      }
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const authReq = req as AuthenticatedRequest;
+      void logApiRequest({
+        method: req.method,
+        path: originalPath,
+        queryString: rawQuery,
+        statusCode: res.statusCode,
+        durationMs,
+        userId: authReq.cmsUser?.userId || null,
+        username: authReq.cmsUser?.username || null,
+        req,
+      });
+    });
+    next();
+  });
 
   // Protect login, password change, and initial setup endpoints before Better Auth mount
+  app.post('/api/auth/sign-in', authRateLimiter);
   app.post('/api/auth/sign-in/*', authRateLimiter);
   app.post('/api/auth/change-password', authRateLimiter);
   app.post('/api/auth-setup/claim', authRateLimiter);
 
   // Mount Better Auth handler BEFORE express.json() so request streams stay intact
-  app.use('/api/auth', async (_req: Request, _res: Response, next: NextFunction) => {
+  app.use('/api/auth', async (req: Request, _res: Response, next: NextFunction) => {
+    // Pass trusted Express-resolved IP to Better Auth hooks without trusting client-spoofed header
+    req.headers['x-p2b-client-ip'] = extractClientIpFromHeaders(
+      req.headers,
+      req.ip || req.socket.remoteAddress
+    );
     if (!dbReady) {
       await ensureDatabaseReady();
     }
@@ -1436,6 +1751,8 @@ async function startServer() {
     'image/webp',
     'image/gif',
     'image/svg+xml',
+    'image/x-icon',
+    'image/vnd.microsoft.icon',
     'application/pdf',
   ]);
 
@@ -1518,6 +1835,18 @@ async function startServer() {
         : { valid: false, reason: 'Isi berkas tidak sesuai format DOCX.' };
     }
 
+    if (mimeType === 'image/x-icon' || mimeType === 'image/vnd.microsoft.icon') {
+      const isIco =
+        buffer.length >= 6 &&
+        buffer[0] === 0x00 &&
+        buffer[1] === 0x00 &&
+        (buffer[2] === 0x01 || buffer[2] === 0x02) &&
+        buffer[3] === 0x00;
+      return isIco
+        ? { valid: true }
+        : { valid: false, reason: 'Isi berkas tidak sesuai format ikon (.ico).' };
+    }
+
     if (mimeType === 'image/svg+xml') {
       const svgText = buffer.toString('utf8');
       if (!/<svg[\s>]/i.test(svgText)) {
@@ -1575,8 +1904,15 @@ async function startServer() {
       const mimeType = String(row.mime_type || 'application/octet-stream');
       const isDownload = req.query.download === '1';
 
+      const etag = `"p2b-media-${mediaId}-${buffer.length}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.status(304).end();
+        return;
+      }
+
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('ETag', etag);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       if (mimeType === 'image/svg+xml') {
         res.setHeader(
@@ -1599,7 +1935,7 @@ async function startServer() {
   app.get('/api/media/:id/:filename', serveMediaHandler);
 
   // Authenticated CMS upload endpoint for photos and PDF documents (allowed for Media Managers and News Editors)
-  app.post('/api/cms/upload', requireCmsPermission('news', 'media_write'), (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/cms/upload', cmsUploadRateLimiter, requireCmsPermission('news', 'media_write'), (req: AuthenticatedRequest, res: Response) => {
     upload.single('file')(req, res, async (uploadErr: unknown) => {
       if (uploadErr) {
         const errMsg =
@@ -1624,7 +1960,7 @@ async function startServer() {
       if (!ALLOWED_UPLOAD_MIMES.has(file.mimetype)) {
         res.status(400).json({
           ok: false,
-          message: 'Format berkas harus berupa gambar (JPG/PNG/WebP/GIF/SVG) atau PDF.',
+          message: 'Format berkas harus berupa gambar (JPG/PNG/WebP/GIF/SVG/ICO) atau PDF.',
         });
         return;
       }
@@ -1655,6 +1991,11 @@ async function startServer() {
           [id, cleanName, altText || null, file.mimetype, file.size, file.buffer]
         );
         await notifyCmsDataCommitted('media', 'uploaded', id);
+        await logCmsRequestActivity(
+          req,
+          'UPLOAD_MEDIA',
+          `Mengunggah berkas media "${cleanName}" (${file.mimetype}, ${Math.max(1, Math.round(file.size / 1024))} KB)`
+        );
 
         res.status(201).json({
           ok: true,
@@ -1745,6 +2086,11 @@ async function startServer() {
       });
 
       const dateStamp = new Date().toISOString().slice(0, 10);
+      await logCmsRequestActivity(
+        req,
+        'EXPORT_MEDIA',
+        `Mengekspor ${items.length} berkas media (JSON bundle)`
+      );
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
@@ -1847,6 +2193,11 @@ async function startServer() {
 
       if (importedCount > 0) {
         await notifyCmsDataCommitted('media', 'imported');
+        await logCmsRequestActivity(
+          req,
+          'UPLOAD_MEDIA',
+          `Mengimpor ${importedCount} berkas media (dilewati: ${skippedCount})`
+        );
       }
       res.json({ ok: true, importedCount, skippedCount });
     } catch (err) {
@@ -1937,6 +2288,11 @@ async function startServer() {
         );
         const updated = updatedRows[0];
         await notifyCmsDataCommitted('media', 'updated', mediaId);
+        await logCmsRequestActivity(
+          req,
+          'UPDATE_MEDIA',
+          `Memperbarui media "${String(updated.original_name)}" (${replacementFile ? 'dengan file pengganti' : 'metadata'})`
+        );
         res.json({
           ok: true,
           item: {
@@ -1985,6 +2341,7 @@ async function startServer() {
     try {
       await pool.query('DELETE FROM cms_media WHERE id = ?', [mediaId]);
       await notifyCmsDataCommitted('media', 'deleted', mediaId);
+      await logCmsRequestActivity(req, 'DELETE_MEDIA', `Menghapus berkas media #${mediaId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -2044,6 +2401,9 @@ async function startServer() {
       const [tarifRows] = await pool.query<RowDataPacket[]>(
         'SELECT * FROM cms_tarif_items WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
       );
+      const [navRows] = await pool.query<RowDataPacket[]>(
+        'SELECT * FROM cms_nav_items WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
+      );
       const [settings, versionInfo] = await Promise.all([
         fetchSiteSettingsMap(),
         getPublicDataVersion(),
@@ -2060,6 +2420,7 @@ async function startServer() {
         magangPositions: magangPositionRows.map(mapMagangPositionRow),
         homeBlocks: homeBlockRows.map(mapHomeBlockRow),
         tarifItems: tarifRows.map(mapTarifItemRow),
+        navItems: navRows.map(mapNavItemRow),
         categories: categoryRows.map((c) => ({
           id: Number(c.id),
           name: String(c.name),
@@ -2387,6 +2748,7 @@ async function startServer() {
 
   app.post(
     '/api/cms/kerjasama/preview',
+    kerjasamaProxyRateLimiter,
     requireCmsPermission('kerjasama', 'settings'),
     async (req: AuthenticatedRequest, res: Response) => {
       const body = req.body as { csvUrl?: string };
@@ -2728,6 +3090,12 @@ async function startServer() {
   });
 
   app.post('/api/auth-setup/claim', async (req: Request, res: Response) => {
+    const clientIp = extractClientIpFromHeaders(
+      req.headers,
+      req.ip || req.socket.remoteAddress
+    );
+    const userAgent = String(req.headers['user-agent'] || '');
+
     if (!dbReady) {
       await ensureDatabaseReady();
     }
@@ -2748,6 +3116,14 @@ async function startServer() {
 
     const cleanUsername = String(username || '').trim();
     if (!cleanUsername || cleanUsername.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(cleanUsername)) {
+      await logLoginAttempt({
+        identifier: cleanUsername || '(kosong)',
+        status: 'failed',
+        authMethod: 'first_run_setup',
+        reason: 'Format username setup awal tidak valid',
+        ipAddress: clientIp,
+        userAgent,
+      });
       res.status(400).json({
         ok: false,
         message: 'Username minimal 3 karakter dan hanya boleh menggunakan huruf, angka, titik, atau garis bawah.',
@@ -2755,6 +3131,14 @@ async function startServer() {
       return;
     }
     if (!password || password.length < 6) {
+      await logLoginAttempt({
+        identifier: cleanUsername,
+        status: 'failed',
+        authMethod: 'first_run_setup',
+        reason: 'Password setup awal kurang dari 6 karakter',
+        ipAddress: clientIp,
+        userAgent,
+      });
       res.status(400).json({
         ok: false,
         message: 'Password minimal 6 karakter.',
@@ -2769,15 +3153,49 @@ async function startServer() {
         email,
         password,
       });
+      await logLoginAttempt({
+        identifier: created.username,
+        userId: created.id,
+        status: 'success',
+        authMethod: 'first_run_setup',
+        reason: 'Aktivasi akun Super Admin pertama berhasil',
+        ipAddress: clientIp,
+        userAgent,
+      });
+      await logActivity({
+        userId: created.id,
+        username: created.username,
+        role: 'super_admin',
+        actionType: 'LOGIN',
+        description: `Aktivasi akun Super Admin pertama berhasil (${created.username})`,
+        ipAddress: clientIp,
+        userAgent,
+      });
       res.status(201).json({ ok: true, user: created });
     } catch (err) {
       if (err instanceof Error && err.message === 'ALREADY_INITIALIZED') {
+        await logLoginAttempt({
+          identifier: cleanUsername,
+          status: 'failed',
+          authMethod: 'first_run_setup',
+          reason: 'Percobaan klaim setup ulang saat akun sudah terdaftar',
+          ipAddress: clientIp,
+          userAgent,
+        });
         res.status(409).json({
           ok: false,
           message: 'Akun Super Admin sudah terdaftar. Silakan masuk melalui formulir login.',
         });
         return;
       }
+      await logLoginAttempt({
+        identifier: cleanUsername,
+        status: 'failed',
+        authMethod: 'first_run_setup',
+        reason: err instanceof Error ? err.message : 'Gagal membuat akun Super Admin',
+        ipAddress: clientIp,
+        userAgent,
+      });
       res.status(500).json({
         ok: false,
         message: err instanceof Error ? err.message : 'Gagal membuat akun Super Admin.',
@@ -2826,7 +3244,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/cms/password', requireCmsAuth, async (req: AuthenticatedRequest, res: Response) => {
+  app.put('/api/cms/password', authRateLimiter, requireCmsAuth, async (req: AuthenticatedRequest, res: Response) => {
     const { currentPassword, newPassword } = req.body as {
       currentPassword?: string;
       newPassword?: string;
@@ -2848,6 +3266,7 @@ async function startServer() {
         },
         headers: fromNodeHeaders(req.headers),
       });
+      await logCmsRequestActivity(req, 'CHANGE_PASSWORD', 'Memperbarui password akun sendiri');
       res.json({ ok: true, message: 'Password berhasil diperbarui.' });
     } catch (err) {
       res.status(400).json({
@@ -2859,6 +3278,469 @@ async function startServer() {
       });
     }
   });
+
+  // CMS Login Attempt Audit Logs (Admin & Super Admin only)
+  app.get(
+    '/api/cms/login-logs',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const rawStatus = String(req.query.status || 'all').trim().toLowerCase();
+        const status =
+          rawStatus === 'success' || rawStatus === 'failed' ? rawStatus : 'all';
+        const search = String(req.query.search || '').trim();
+        const limit = Number(req.query.limit || 100);
+        const result = await fetchLoginLogs({ status, search, limit });
+        res.json({
+          ok: true,
+          logs: result.logs,
+          summary: result.summary,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat riwayat aktivitas login dari database.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/cms/login-logs/export',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const format = String(req.query.format || 'csv').trim().toLowerCase() === 'json' ? 'json' : 'csv';
+        const rawStatus = String(req.query.status || 'all').trim().toLowerCase();
+        const status =
+          rawStatus === 'success' || rawStatus === 'failed' ? rawStatus : 'all';
+        const search = String(req.query.search || '').trim();
+        const logs = await fetchLoginLogsForExport({ status, search, limit: 5000 });
+        const dateStamp = new Date().toISOString().slice(0, 10);
+
+        await logCmsRequestActivity(
+          req,
+          'EXPORT_LOGS',
+          `Mengekspor ${logs.length} log audit login (${format.toUpperCase()})`
+        );
+
+        if (format === 'json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="p2b-login-logs-${dateStamp}.json"`
+          );
+          res.send(
+            JSON.stringify(
+              {
+                exportedAt: new Date().toISOString(),
+                total: logs.length,
+                filters: { status, search },
+                logs,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+
+        const csvContent = buildCsvDocument(
+          ['ID', 'Waktu (ISO)', 'Status', 'Akun / Identifier', 'Alamat IP', 'Metode', 'Keterangan', 'User Agent'],
+          logs.map((l) => [
+            l.id,
+            l.createdAt,
+            l.status,
+            l.identifier,
+            l.ipAddress,
+            l.authMethod,
+            l.reason,
+            l.userAgent,
+          ])
+        );
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="p2b-login-logs-${dateStamp}.csv"`
+        );
+        res.send(csvContent);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengekspor log login.',
+        });
+      }
+    }
+  );
+
+  const handleClearLoginLogsRoute = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const rawScope = String(req.body?.scope || req.query.scope || 'all').trim();
+      const allowedScopes = new Set<LoginLogClearScope>([
+        'all',
+        'older_than_7d',
+        'older_than_30d',
+        'failed_only',
+      ]);
+      const scope: LoginLogClearScope = allowedScopes.has(rawScope as LoginLogClearScope)
+        ? (rawScope as LoginLogClearScope)
+        : 'all';
+      const { deletedCount } = await clearLoginLogs(scope);
+      await logCmsRequestActivity(
+        req,
+        'CLEAR_LOGIN_LOGS',
+        `Membersihkan ${deletedCount} baris log audit login (cakupan: ${scope})`
+      );
+      res.json({ ok: true, deletedCount, scope });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal membersihkan log login.',
+      });
+    }
+  };
+
+  app.delete(
+    '/api/cms/login-logs',
+    requireCmsPermission('users', 'settings'),
+    handleClearLoginLogsRoute
+  );
+  app.post(
+    '/api/cms/login-logs/clear',
+    requireCmsPermission('users', 'settings'),
+    handleClearLoginLogsRoute
+  );
+
+  // CMS Activity Audit Logs (Admin & Super Admin only)
+  app.get(
+    '/api/cms/activity-logs',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actionType = String(req.query.actionType || 'all').trim();
+        const search = String(req.query.search || '').trim();
+        const limit = Number(req.query.limit || 150);
+        const result = await fetchActivityLogs({ actionType, search, limit });
+        res.json({
+          ok: true,
+          logs: result.logs,
+          summary: result.summary,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat log aktivitas CMS dari database.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/cms/activity-logs/export',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const format = String(req.query.format || 'csv').trim().toLowerCase() === 'json' ? 'json' : 'csv';
+        const actionType = String(req.query.actionType || 'all').trim();
+        const search = String(req.query.search || '').trim();
+        const logs = await fetchActivityLogsForExport({ actionType, search, limit: 5000 });
+        const dateStamp = new Date().toISOString().slice(0, 10);
+
+        await logCmsRequestActivity(
+          req,
+          'EXPORT_LOGS',
+          `Mengekspor ${logs.length} log aktivitas CMS (${format.toUpperCase()})`
+        );
+
+        if (format === 'json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="p2b-activity-logs-${dateStamp}.json"`
+          );
+          res.send(
+            JSON.stringify(
+              {
+                exportedAt: new Date().toISOString(),
+                total: logs.length,
+                filters: { actionType, search },
+                logs,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+
+        const csvContent = buildCsvDocument(
+          ['ID', 'Waktu (ISO)', 'Username', 'Peran', 'Jenis Aksi', 'Deskripsi', 'Alamat IP', 'User Agent'],
+          logs.map((l) => [
+            l.id,
+            l.createdAt,
+            l.username,
+            l.role,
+            l.actionType,
+            l.description,
+            l.ipAddress,
+            l.userAgent,
+          ])
+        );
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="p2b-activity-logs-${dateStamp}.csv"`
+        );
+        res.send(csvContent);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengekspor log aktivitas CMS.',
+        });
+      }
+    }
+  );
+
+  const handleClearActivityLogsRoute = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const rawScope = String(req.body?.scope || req.query.scope || 'all').trim();
+      const allowedScopes = new Set<ActivityLogClearScope>([
+        'all',
+        'older_than_7d',
+        'older_than_30d',
+      ]);
+      const scope: ActivityLogClearScope = allowedScopes.has(rawScope as ActivityLogClearScope)
+        ? (rawScope as ActivityLogClearScope)
+        : 'all';
+      const { deletedCount } = await clearActivityLogs(scope);
+      if (scope !== 'all') {
+        await logCmsRequestActivity(
+          req,
+          'CLEAR_ACTIVITY_LOGS',
+          `Membersihkan ${deletedCount} baris log aktivitas CMS (cakupan: ${scope})`
+        );
+      }
+      res.json({ ok: true, deletedCount, scope });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal membersihkan log aktivitas CMS.',
+      });
+    }
+  };
+
+  app.delete(
+    '/api/cms/activity-logs',
+    requireCmsPermission('users', 'settings'),
+    handleClearActivityLogsRoute
+  );
+  app.post(
+    '/api/cms/activity-logs/clear',
+    requireCmsPermission('users', 'settings'),
+    handleClearActivityLogsRoute
+  );
+
+  // Website API Request Audit Logs & Statistics (Admin & Super Admin only)
+  app.get(
+    '/api/cms/api-logs/summary',
+    requireCmsPermission('users', 'settings'),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        const summary = await fetchApiRequestSummary();
+        res.json({ ok: true, summary });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat ringkasan statistik API.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/cms/api-logs',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const rawOutcome = String(req.query.outcome || 'all').trim().toLowerCase();
+        const outcome =
+          rawOutcome === 'success' || rawOutcome === 'failed' ? rawOutcome : 'all';
+        const rawGroup = String(req.query.statusGroup || 'all').trim().toLowerCase();
+        const statusGroup =
+          rawGroup === '2xx' || rawGroup === '4xx' || rawGroup === '5xx' ? rawGroup : 'all';
+        const suspiciousOnly = String(req.query.suspicious || '').trim() === '1';
+        const method = String(req.query.method || 'all').trim().toUpperCase();
+        const search = String(req.query.search || '').trim();
+        const limit = Number(req.query.limit || 150);
+
+        const result = await fetchApiRequestLogs({
+          outcome,
+          statusGroup,
+          suspiciousOnly,
+          method,
+          search,
+          limit,
+        });
+        res.json({
+          ok: true,
+          logs: result.logs,
+          summary: result.summary,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal memuat log permintaan API website dari database.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/cms/api-logs/export',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const format = String(req.query.format || 'csv').trim().toLowerCase() === 'json' ? 'json' : 'csv';
+        const rawOutcome = String(req.query.outcome || 'all').trim().toLowerCase();
+        const outcome =
+          rawOutcome === 'success' || rawOutcome === 'failed' ? rawOutcome : 'all';
+        const rawGroup = String(req.query.statusGroup || 'all').trim().toLowerCase();
+        const statusGroup =
+          rawGroup === '2xx' || rawGroup === '4xx' || rawGroup === '5xx' ? rawGroup : 'all';
+        const suspiciousOnly = String(req.query.suspicious || '').trim() === '1';
+        const method = String(req.query.method || 'all').trim().toUpperCase();
+        const search = String(req.query.search || '').trim();
+
+        const logs = await fetchApiRequestLogsForExport({
+          outcome,
+          statusGroup,
+          suspiciousOnly,
+          method,
+          search,
+          limit: 5000,
+        });
+        const dateStamp = new Date().toISOString().slice(0, 10);
+
+        await logCmsRequestActivity(
+          req,
+          'EXPORT_LOGS',
+          `Mengekspor ${logs.length} log permintaan API (${format.toUpperCase()})`
+        );
+
+        if (format === 'json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="p2b-api-logs-${dateStamp}.json"`
+          );
+          res.send(
+            JSON.stringify(
+              {
+                exportedAt: new Date().toISOString(),
+                total: logs.length,
+                filters: { outcome, statusGroup, suspiciousOnly, method, search },
+                logs,
+              },
+              null,
+              2
+            )
+          );
+          return;
+        }
+
+        const csvContent = buildCsvDocument(
+          [
+            'ID',
+            'Waktu (ISO)',
+            'Metode',
+            'Endpoint',
+            'Query',
+            'Status HTTP',
+            'Hasil',
+            'Durasi (ms)',
+            'Mencurigakan',
+            'Alasan Audit',
+            'Alamat IP',
+            'Pengguna',
+            'User Agent',
+          ],
+          logs.map((l) => [
+            l.id,
+            l.createdAt,
+            l.method,
+            l.path,
+            l.queryString,
+            l.statusCode,
+            l.outcome === 'success' ? 'Berhasil' : 'Gagal',
+            l.durationMs,
+            l.isSuspicious ? 'Ya' : 'Tidak',
+            l.suspicionReason,
+            l.ipAddress,
+            l.username || '-',
+            l.userAgent,
+          ])
+        );
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="p2b-api-logs-${dateStamp}.csv"`
+        );
+        res.send(csvContent);
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mengekspor log permintaan API.',
+        });
+      }
+    }
+  );
+
+  const handleClearApiLogsRoute = async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const rawScope = String(req.body?.scope || req.query.scope || 'all').trim();
+      const allowedScopes = new Set<ApiClearScope>([
+        'all',
+        'older_than_7d',
+        'older_than_30d',
+        'failed_only',
+      ]);
+      const scope: ApiClearScope = allowedScopes.has(rawScope as ApiClearScope)
+        ? (rawScope as ApiClearScope)
+        : 'all';
+      const { deletedCount } = await clearApiRequestLogs(scope);
+      await logCmsRequestActivity(
+        req,
+        'CLEAR_API_LOGS',
+        `Membersihkan ${deletedCount} baris log permintaan API (cakupan: ${scope})`
+      );
+      res.json({ ok: true, deletedCount, scope });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Gagal membersihkan log permintaan API.',
+      });
+    }
+  };
+
+  app.delete(
+    '/api/cms/api-logs',
+    requireCmsPermission('users', 'settings'),
+    handleClearApiLogsRoute
+  );
+  app.post(
+    '/api/cms/api-logs/clear',
+    requireCmsPermission('users', 'settings'),
+    handleClearApiLogsRoute
+  );
 
   // CMS Overview stats
   app.get('/api/cms/overview', requireCmsPermission('overview'), async (_req: AuthenticatedRequest, res: Response) => {
@@ -3160,6 +4042,11 @@ async function startServer() {
 
       if (importedNews > 0 || importedMedia > 0) {
         await notifyCmsDataCommitted('news', 'imported');
+        await logCmsRequestActivity(
+          req,
+          'CREATE_NEWS',
+          `Mengimpor ${importedNews} berita dan ${importedMedia} media lampiran`
+        );
       }
       res.json({ ok: true, importedNews, skippedNews, importedMedia });
     } catch (err) {
@@ -3274,6 +4161,11 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('news', 'created', result.insertId);
+      await logCmsRequestActivity(
+        req,
+        'CREATE_NEWS',
+        `Membuat berita "${title.trim()}" (kategori: ${cleanCategory}, ${isPublished === false ? 'draf' : 'terbit'})`
+      );
       res.status(201).json({ ok: true, item: mapNewsRow(inserted[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3388,6 +4280,11 @@ async function startServer() {
         return;
       }
       await notifyCmsDataCommitted('news', 'updated', dbId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_NEWS',
+        `Memperbarui berita "${title.trim()}" (#${dbId}, ${isPublished === false ? 'draf' : 'terbit'})`
+      );
       res.json({ ok: true, item: mapNewsRow(updated[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3421,6 +4318,11 @@ async function startServer() {
         cleanIds
       );
       await notifyCmsDataCommitted('news', 'bulk-deleted');
+      await logCmsRequestActivity(
+        req,
+        'DELETE_NEWS',
+        `Menghapus ${result.affectedRows || cleanIds.length} berita terpilih secara massal`
+      );
       res.json({ ok: true, deletedCount: result.affectedRows || 0 });
     } catch (err) {
       res.status(500).json({
@@ -3439,6 +4341,7 @@ async function startServer() {
     try {
       await pool.query('DELETE FROM cms_news WHERE id = ?', [dbId]);
       await notifyCmsDataCommitted('news', 'deleted', dbId);
+      await logCmsRequestActivity(req, 'DELETE_NEWS', `Menghapus berita #${dbId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -3507,6 +4410,7 @@ async function startServer() {
         [cleanName, nextOrder]
       );
       await notifyCmsDataCommitted('categories', 'created', result.insertId);
+      await logCmsRequestActivity(req, 'UPDATE_NEWS', `Menambahkan kategori berita "${cleanName}"`);
       res.status(201).json({
         ok: true,
         item: {
@@ -3566,6 +4470,11 @@ async function startServer() {
         await pool.query('UPDATE cms_news SET category = ? WHERE category = ?', [cleanName, oldName]);
       }
       await notifyCmsDataCommitted('categories', 'updated', catId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_NEWS',
+        `Mengubah kategori berita "${oldName}" menjadi "${cleanName}"`
+      );
 
       res.json({
         ok: true,
@@ -3617,6 +4526,11 @@ async function startServer() {
       );
       await pool.query('DELETE FROM cms_news_categories WHERE id = ?', [catId]);
       await notifyCmsDataCommitted('categories', 'deleted', catId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_NEWS',
+        `Menghapus kategori berita "${String(target.name)}"`
+      );
 
       res.json({
         ok: true,
@@ -3687,6 +4601,7 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('logos', 'created', result.insertId);
+      await logCmsRequestActivity(req, 'UPDATE_LOGOS', `Menambahkan logo mitra "${name.trim()}"`);
       res.status(201).json({ ok: true, item: mapPartnerLogoRow(inserted[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3722,6 +4637,7 @@ async function startServer() {
         'SELECT * FROM cms_partner_logos ORDER BY sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('logos', 'reordered');
+      await logCmsRequestActivity(req, 'UPDATE_LOGOS', 'Mengubah urutan logo mitra');
       res.json({ ok: true, items: rows.map(mapPartnerLogoRow) });
     } catch (err) {
       res.status(500).json({
@@ -3778,6 +4694,7 @@ async function startServer() {
         return;
       }
       await notifyCmsDataCommitted('logos', 'updated', logoId);
+      await logCmsRequestActivity(req, 'UPDATE_LOGOS', `Memperbarui logo mitra "${name.trim()}" (#${logoId})`);
       res.json({ ok: true, item: mapPartnerLogoRow(updated[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3796,6 +4713,7 @@ async function startServer() {
     try {
       await pool.query('DELETE FROM cms_partner_logos WHERE id = ?', [logoId]);
       await notifyCmsDataCommitted('logos', 'deleted', logoId);
+      await logCmsRequestActivity(req, 'UPDATE_LOGOS', `Menghapus logo mitra #${logoId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -3862,6 +4780,7 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('magang_gallery', 'created', result.insertId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Menambahkan foto galeri magang "${title.trim()}"`);
       res.status(201).json({ ok: true, item: mapMagangGalleryRow(inserted[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3955,6 +4874,7 @@ async function startServer() {
         return;
       }
       await notifyCmsDataCommitted('magang_gallery', 'updated', itemId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Memperbarui foto galeri magang "${title.trim()}" (#${itemId})`);
       res.json({ ok: true, item: mapMagangGalleryRow(updated[0]) });
     } catch (err) {
       res.status(500).json({
@@ -3973,6 +4893,7 @@ async function startServer() {
     try {
       await pool.query('DELETE FROM cms_magang_gallery WHERE id = ?', [itemId]);
       await notifyCmsDataCommitted('magang_gallery', 'deleted', itemId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Menghapus foto galeri magang #${itemId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -4047,6 +4968,7 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('magang_positions', 'created', result.insertId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Menambahkan posisi magang "${title.trim()}"`);
       res.status(201).json({ ok: true, item: mapMagangPositionRow(inserted[0]) });
     } catch (err) {
       res.status(500).json({
@@ -4147,6 +5069,7 @@ async function startServer() {
         return;
       }
       await notifyCmsDataCommitted('magang_positions', 'updated', posId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Memperbarui posisi magang "${title.trim()}" (#${posId})`);
       res.json({ ok: true, item: mapMagangPositionRow(updated[0]) });
     } catch (err) {
       res.status(500).json({
@@ -4165,6 +5088,7 @@ async function startServer() {
     try {
       await pool.query('DELETE FROM cms_magang_positions WHERE id = ?', [posId]);
       await notifyCmsDataCommitted('magang_positions', 'deleted', posId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Menghapus posisi magang #${posId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -4208,6 +5132,11 @@ async function startServer() {
         return;
       }
       await notifyCmsDataCommitted('magang_applications', 'status_updated', appId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_MAGANG',
+        `Mengubah status pendaftar magang #${appId} menjadi "${status}"`
+      );
       res.json({ ok: true, item: mapMagangApplicationRow(rows[0]) });
     } catch (err) {
       res.status(500).json({
@@ -4241,6 +5170,7 @@ async function startServer() {
         );
       }
       await notifyCmsDataCommitted('magang_applications', 'deleted', appId);
+      await logCmsRequestActivity(req, 'UPDATE_MAGANG', `Menghapus data pendaftar magang #${appId}`);
       res.json({ ok: true });
     } catch (err) {
       res.status(500).json({
@@ -4305,6 +5235,7 @@ async function startServer() {
         const key = String(rawKey || '').trim().slice(0, 100);
         if (!/^[a-z0-9_]+$/i.test(key)) continue;
         const val = typeof rawVal === 'string' ? rawVal.trim() : String(rawVal ?? '').trim();
+        const maxLen = key.endsWith('_json') ? 32000 : 4000;
         if (!val) {
           await pool.query('DELETE FROM cms_site_settings WHERE setting_key = ?', [key]);
         } else {
@@ -4312,13 +5243,21 @@ async function startServer() {
             `INSERT INTO cms_site_settings (setting_key, setting_value)
              VALUES (?, ?)
              ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
-            [key, val.slice(0, 4000)]
+            [key, val.slice(0, maxLen)]
           );
         }
       }
 
       const updatedSettings = await fetchSiteSettingsMap();
       await notifyCmsDataCommitted('settings', 'updated');
+      const changedKeys = Object.keys(settings).slice(0, 6).join(', ');
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_SETTINGS',
+        changedKeys
+          ? `Memperbarui pengaturan situs (${changedKeys}${Object.keys(settings).length > 6 ? ', ...' : ''})`
+          : 'Memperbarui pengaturan situs'
+      );
       res.json({ ok: true, settings: updatedSettings });
     } catch (err) {
       res.status(500).json({
@@ -4409,6 +5348,11 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('home_blocks', 'created', result.insertId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_HOMEBUILDER',
+        `Menambah blok "${cleanLabel}" di halaman ${cleanPageSlug}`
+      );
       res.status(201).json({ ok: true, item: mapHomeBlockRow(rows[0]) });
     } catch (err) {
       res.status(500).json({
@@ -4448,6 +5392,7 @@ async function startServer() {
         'SELECT * FROM cms_home_blocks ORDER BY page_slug ASC, sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('home_blocks', 'reordered');
+      await logCmsRequestActivity(req, 'UPDATE_HOMEBUILDER', 'Mengubah urutan blok Page Builder');
       res.json({ ok: true, items: rows.map(mapHomeBlockRow) });
     } catch (err) {
       res.status(500).json({
@@ -4504,6 +5449,11 @@ async function startServer() {
         [blockId]
       );
       await notifyCmsDataCommitted('home_blocks', 'updated', blockId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_HOMEBUILDER',
+        `Memperbarui blok "${nextLabel}" (#${blockId}) pada halaman ${current.pageSlug}`
+      );
       res.json({ ok: true, item: mapHomeBlockRow(updatedRows[0]) });
     } catch (err) {
       res.status(500).json({
@@ -4575,6 +5525,11 @@ async function startServer() {
         'SELECT * FROM cms_home_blocks ORDER BY page_slug ASC, sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('home_blocks', 'duplicated', result.insertId);
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_HOMEBUILDER',
+        `Menduplikasi blok "${cloneLabel}" ke halaman ${destPageSlug}`
+      );
       res.status(201).json({
         ok: true,
         newId: result.insertId,
@@ -4602,6 +5557,7 @@ async function startServer() {
         'SELECT * FROM cms_home_blocks ORDER BY page_slug ASC, sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('home_blocks', 'deleted', blockId);
+      await logCmsRequestActivity(req, 'UPDATE_HOMEBUILDER', `Menghapus blok Page Builder #${blockId}`);
       res.json({ ok: true, items: allRows.map(mapHomeBlockRow) });
     } catch (err) {
       res.status(500).json({
@@ -4641,6 +5597,11 @@ async function startServer() {
         'SELECT * FROM cms_home_blocks ORDER BY page_slug ASC, sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('home_blocks', 'reset');
+      await logCmsRequestActivity(
+        req,
+        'UPDATE_HOMEBUILDER',
+        `Mereset susunan Page Builder (${cleanPageSlug || 'semua halaman'})`
+      );
       res.json({ ok: true, items: allRows.map(mapHomeBlockRow) });
     } catch (err) {
       res.status(500).json({
@@ -4840,6 +5801,7 @@ async function startServer() {
         [result.insertId]
       );
       await notifyCmsDataCommitted('tarif_items', 'created', result.insertId);
+      await logCmsRequestActivity(req, 'UPDATE_TARIF', `Menambahkan kategori tarif "${cleanNav}"`);
       res.status(201).json({
         ok: true,
         item: mapTarifItemRow(createdRows[0]),
@@ -4883,6 +5845,7 @@ async function startServer() {
         'SELECT * FROM cms_tarif_items ORDER BY sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('tarif_items', 'reordered');
+      await logCmsRequestActivity(req, 'UPDATE_TARIF', 'Mengubah urutan kategori tarif layanan');
       res.json({ ok: true, items: allRows.map(mapTarifItemRow) });
     } catch (err) {
       res.status(500).json({
@@ -5011,6 +5974,7 @@ async function startServer() {
         'SELECT * FROM cms_tarif_items ORDER BY sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('tarif_items', 'updated', tarifId);
+      await logCmsRequestActivity(req, 'UPDATE_TARIF', `Memperbarui kategori tarif "${nextNavLabel}" (#${tarifId})`);
       res.json({
         ok: true,
         item: mapTarifItemRow(updatedRows[0]),
@@ -5037,6 +6001,7 @@ async function startServer() {
         'SELECT * FROM cms_tarif_items ORDER BY sort_order ASC, id ASC'
       );
       await notifyCmsDataCommitted('tarif_items', 'deleted', tarifId);
+      await logCmsRequestActivity(req, 'UPDATE_TARIF', `Menghapus kategori tarif #${tarifId}`);
       res.json({ ok: true, items: allRows.map(mapTarifItemRow) });
     } catch (err) {
       res.status(500).json({
@@ -5045,6 +6010,595 @@ async function startServer() {
       });
     }
   });
+
+  // CMS Header Navigation Items CRUD, Reorder & Reset
+  app.get(
+    '/api/cms/nav-items',
+    requireCmsPermission('settings'),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        res.json({ ok: true, items: rows.map(mapNavItemRow) });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memuat menu navigasi header.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/cms/nav-items',
+    requireCmsPermission('settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const {
+        parentId,
+        label,
+        subtitle,
+        actionType,
+        target,
+        description,
+        openNewTab,
+        isActive,
+      } = req.body as {
+        parentId?: number | null;
+        label?: string;
+        subtitle?: string;
+        actionType?: string;
+        target?: string;
+        description?: string;
+        openNewTab?: boolean;
+        isActive?: boolean;
+      };
+
+      const cleanLabel = typeof label === 'string' ? label.trim().slice(0, 160) : '';
+      if (!cleanLabel) {
+        res.status(400).json({ ok: false, message: 'Label menu wajib diisi.' });
+        return;
+      }
+
+      let cleanParentId: number | null = null;
+      if (parentId !== undefined && parentId !== null && String(parentId).trim() !== '') {
+        const parsedParent = Number(parentId);
+        if (!Number.isFinite(parsedParent) || parsedParent <= 0) {
+          res.status(400).json({ ok: false, message: 'Parent menu tidak valid.' });
+          return;
+        }
+        const [parentRows] = await pool.query<RowDataPacket[]>(
+          'SELECT id, parent_id FROM cms_nav_items WHERE id = ? LIMIT 1',
+          [parsedParent]
+        );
+        if (!parentRows[0]) {
+          res.status(404).json({ ok: false, message: 'Parent menu tidak ditemukan.' });
+          return;
+        }
+        if (parentRows[0].parent_id !== null && parentRows[0].parent_id !== undefined) {
+          res.status(400).json({
+            ok: false,
+            message: 'Submenu hanya dapat ditambahkan di bawah menu utama.',
+          });
+          return;
+        }
+        cleanParentId = parsedParent;
+      }
+
+      const cleanActionType =
+        typeof actionType === 'string' && NAV_ACTION_TYPE_SET.has(actionType.trim())
+          ? actionType.trim()
+          : 'page';
+      const cleanTarget =
+        typeof target === 'string' ? target.trim().slice(0, 1024) : '';
+      if (!isSafeNavTarget(cleanTarget)) {
+        res.status(400).json({
+          ok: false,
+          message: 'Format route atau URL tujuan tidak diizinkan.',
+        });
+        return;
+      }
+
+      const cleanSubtitle =
+        typeof subtitle === 'string' ? subtitle.trim().slice(0, 255) : '';
+      const cleanDescription =
+        typeof description === 'string' ? description.trim().slice(0, 2000) : '';
+
+      try {
+        const [maxRows] = await pool.query<RowDataPacket[]>(
+          cleanParentId === null
+            ? 'SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM cms_nav_items WHERE parent_id IS NULL'
+            : 'SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM cms_nav_items WHERE parent_id = ?',
+          cleanParentId === null ? [] : [cleanParentId]
+        );
+        const nextOrder = Number(maxRows[0]?.max_order || 0) + 1;
+
+        const [insertResult] = await pool.query<ResultSetHeader>(
+          `INSERT INTO cms_nav_items
+            (parent_id, label, subtitle, action_type, target, description, open_new_tab, sort_order, is_active)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            cleanParentId,
+            cleanLabel,
+            cleanSubtitle,
+            cleanActionType,
+            cleanTarget,
+            cleanDescription,
+            openNewTab ? 1 : 0,
+            nextOrder,
+            isActive === false ? 0 : 1,
+          ]
+        );
+
+        const [allRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        const createdRow = allRows.find((r) => Number(r.id) === insertResult.insertId);
+        await notifyCmsDataCommitted('nav_items', 'created', insertResult.insertId);
+        await logCmsRequestActivity(
+          req,
+          'UPDATE_NAV',
+          `Menambahkan item navigasi header "${cleanLabel}"`
+        );
+        res.status(201).json({
+          ok: true,
+          item: createdRow ? mapNavItemRow(createdRow) : null,
+          items: allRows.map(mapNavItemRow),
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menambah item navigasi.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/cms/nav-items/reorder',
+    requireCmsPermission('settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const { items } = req.body as { items?: { id: number; sortOrder: number }[] };
+      if (!Array.isArray(items) || items.length === 0) {
+        res.status(400).json({ ok: false, message: 'Daftar urutan menu tidak valid.' });
+        return;
+      }
+
+      try {
+        for (let i = 0; i < items.length; i++) {
+          const entry = items[i];
+          const id = Number(entry?.id);
+          const sortOrder = Number(entry?.sortOrder ?? i + 1);
+          if (!Number.isFinite(id) || id <= 0) continue;
+          await pool.query('UPDATE cms_nav_items SET sort_order = ? WHERE id = ?', [
+            Number.isFinite(sortOrder) ? sortOrder : i + 1,
+            id,
+          ]);
+        }
+
+        const [allRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        await notifyCmsDataCommitted('nav_items', 'reordered');
+        await logCmsRequestActivity(req, 'UPDATE_NAV', 'Mengubah urutan menu navigasi header');
+        res.json({ ok: true, items: allRows.map(mapNavItemRow) });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui urutan menu.',
+        });
+      }
+    }
+  );
+
+  app.put(
+    '/api/cms/nav-items/:id',
+    requireCmsPermission('settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const navId = Number(req.params.id);
+      if (!Number.isFinite(navId) || navId <= 0) {
+        res.status(400).json({ ok: false, message: 'ID menu navigasi tidak valid.' });
+        return;
+      }
+
+      const {
+        parentId,
+        label,
+        subtitle,
+        actionType,
+        target,
+        description,
+        openNewTab,
+        isActive,
+      } = req.body as {
+        parentId?: number | null;
+        label?: string;
+        subtitle?: string;
+        actionType?: string;
+        target?: string;
+        description?: string;
+        openNewTab?: boolean;
+        isActive?: boolean;
+      };
+
+      try {
+        const [existingRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items WHERE id = ? LIMIT 1',
+          [navId]
+        );
+        if (!existingRows[0]) {
+          res.status(404).json({ ok: false, message: 'Item navigasi tidak ditemukan.' });
+          return;
+        }
+        const current = mapNavItemRow(existingRows[0]);
+
+        let nextParentId = current.parentId;
+        if (parentId !== undefined) {
+          if (parentId === null || String(parentId).trim() === '') {
+            nextParentId = null;
+          } else {
+            const parsedParent = Number(parentId);
+            if (!Number.isFinite(parsedParent) || parsedParent <= 0 || parsedParent === navId) {
+              res.status(400).json({ ok: false, message: 'Parent menu tidak valid.' });
+              return;
+            }
+            nextParentId = parsedParent;
+          }
+        }
+
+        const nextLabel =
+          typeof label === 'string' ? label.trim().slice(0, 160) : current.label;
+        if (!nextLabel) {
+          res.status(400).json({ ok: false, message: 'Label menu wajib diisi.' });
+          return;
+        }
+        const nextSubtitle =
+          typeof subtitle === 'string' ? subtitle.trim().slice(0, 255) : current.subtitle;
+        const nextActionType =
+          typeof actionType === 'string' && NAV_ACTION_TYPE_SET.has(actionType.trim())
+            ? actionType.trim()
+            : current.actionType;
+        const nextTarget =
+          typeof target === 'string' ? target.trim().slice(0, 1024) : current.target;
+        if (!isSafeNavTarget(nextTarget)) {
+          res.status(400).json({
+            ok: false,
+            message: 'Format route atau URL tujuan tidak diizinkan.',
+          });
+          return;
+        }
+        const nextDescription =
+          typeof description === 'string'
+            ? description.trim().slice(0, 2000)
+            : current.description;
+        const nextOpenNewTab =
+          typeof openNewTab === 'boolean' ? openNewTab : current.openNewTab;
+        const nextActive = typeof isActive === 'boolean' ? isActive : current.isActive;
+
+        await pool.query(
+          `UPDATE cms_nav_items
+           SET parent_id = ?, label = ?, subtitle = ?, action_type = ?, target = ?, description = ?, open_new_tab = ?, is_active = ?
+           WHERE id = ?`,
+          [
+            nextParentId,
+            nextLabel,
+            nextSubtitle,
+            nextActionType,
+            nextTarget,
+            nextDescription,
+            nextOpenNewTab ? 1 : 0,
+            nextActive ? 1 : 0,
+            navId,
+          ]
+        );
+
+        const [allRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        const updatedRow = allRows.find((r) => Number(r.id) === navId);
+        await notifyCmsDataCommitted('nav_items', 'updated', navId);
+        await logCmsRequestActivity(
+          req,
+          'UPDATE_NAV',
+          `Memperbarui item navigasi header "${nextLabel}" (#${navId})`
+        );
+        res.json({
+          ok: true,
+          item: updatedRow ? mapNavItemRow(updatedRow) : null,
+          items: allRows.map(mapNavItemRow),
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal memperbarui menu navigasi.',
+        });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/cms/nav-items/:id',
+    requireCmsPermission('settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const navId = Number(req.params.id);
+      if (!Number.isFinite(navId) || navId <= 0) {
+        res.status(400).json({ ok: false, message: 'ID menu navigasi tidak valid.' });
+        return;
+      }
+
+      try {
+        await pool.query('DELETE FROM cms_nav_items WHERE id = ? OR parent_id = ?', [
+          navId,
+          navId,
+        ]);
+        const [allRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        await notifyCmsDataCommitted('nav_items', 'deleted', navId);
+        await logCmsRequestActivity(req, 'UPDATE_NAV', `Menghapus item navigasi header #${navId}`);
+        res.json({ ok: true, items: allRows.map(mapNavItemRow) });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal menghapus menu navigasi.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/cms/nav-items/reset',
+    requireCmsPermission('settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const conn = await pool.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query('DELETE FROM cms_nav_items');
+        for (const nav of defaultNavItems) {
+          await conn.query(
+            `INSERT INTO cms_nav_items
+              (id, parent_id, label, subtitle, action_type, target, description, open_new_tab, sort_order, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              nav.id,
+              nav.parentId,
+              nav.label,
+              nav.subtitle,
+              nav.actionType,
+              nav.target,
+              nav.description,
+              nav.openNewTab ? 1 : 0,
+              nav.sortOrder,
+              nav.isActive ? 1 : 0,
+            ]
+          );
+        }
+        await conn.commit();
+
+        const [allRows] = await pool.query<RowDataPacket[]>(
+          'SELECT * FROM cms_nav_items ORDER BY sort_order ASC, id ASC'
+        );
+        await notifyCmsDataCommitted('nav_items', 'reset');
+        await logCmsRequestActivity(req, 'UPDATE_NAV', 'Mereset seluruh menu navigasi header ke standar');
+        res.json({ ok: true, items: allRows.map(mapNavItemRow) });
+      } catch (err) {
+        await conn.rollback().catch(() => {});
+        res.status(500).json({
+          ok: false,
+          message: err instanceof Error ? err.message : 'Gagal mereset menu navigasi.',
+        });
+      } finally {
+        conn.release();
+      }
+    }
+  );
+
+  // CMS MariaDB SQL Backup Metadata & Stream Export (Admin & Super Admin)
+  app.get(
+    '/api/cms/backup/sql/info',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          `SELECT TABLE_NAME AS tableName,
+                  COALESCE(TABLE_ROWS, 0) AS tableRows,
+                  COALESCE(DATA_LENGTH, 0) AS dataBytes,
+                  COALESCE(INDEX_LENGTH, 0) AS indexBytes
+           FROM information_schema.TABLES
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'
+           ORDER BY TABLE_NAME ASC`
+        );
+
+        const tables = rows.map((row) => {
+          const name = String(row.tableName || '');
+          return {
+            name,
+            rows: Number(row.tableRows || 0),
+            dataBytes: Number(row.dataBytes || 0),
+            indexBytes: Number(row.indexBytes || 0),
+            isMediaTable: SQL_MEDIA_TABLES.has(name),
+            isAuthTable: SQL_AUTH_TABLES.has(name),
+          };
+        });
+
+        const totalRows = tables.reduce((acc, t) => acc + t.rows, 0);
+        const totalBytes = tables.reduce((acc, t) => acc + t.dataBytes + t.indexBytes, 0);
+
+        res.json({
+          ok: true,
+          databaseName: DB_NAME,
+          canIncludeAuth: req.cmsUser?.role === 'super_admin',
+          totalRows,
+          totalBytes,
+          tables,
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Gagal membaca informasi tabel database.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/cms/backup/sql',
+    requireCmsPermission('users', 'settings'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const includeMedia = String(req.query.includeMedia ?? '1') !== '0';
+      const isSuperAdmin = req.cmsUser?.role === 'super_admin';
+      const includeAuth = isSuperAdmin && String(req.query.includeAuth ?? '0') === '1';
+
+      const now = new Date();
+      const stamp = [
+        now.getFullYear(),
+        String(now.getMonth() + 1).padStart(2, '0'),
+        String(now.getDate()).padStart(2, '0'),
+        '-',
+        String(now.getHours()).padStart(2, '0'),
+        String(now.getMinutes()).padStart(2, '0'),
+        String(now.getSeconds()).padStart(2, '0'),
+      ].join('');
+      const fileName = `p2b-uinsalatiga-backup-${stamp}.sql`;
+
+      try {
+        const [tableRows] = await pool.query<RowDataPacket[]>(
+          "SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'"
+        );
+        const tableNames = tableRows
+          .map((row) => String(Object.values(row)[0] || '').trim())
+          .filter(Boolean);
+
+        res.setHeader('Content-Type', 'application/sql; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+
+        res.write(
+          [
+            '-- ============================================================',
+            `-- P2B UIN Salatiga SQL Database Backup`,
+            `-- Database    : ${DB_NAME}`,
+            `-- Generated   : ${now.toISOString()}`,
+            `-- IncludeBLOB : ${includeMedia ? 'YES' : 'NO (schema-only for media tables)'}`,
+            `-- IncludeAuth : ${includeAuth ? 'YES (super_admin)' : 'NO (schema-only for auth/audit tables)'}`,
+            '-- ============================================================',
+            '',
+            'SET NAMES utf8mb4;',
+            "SET TIME_ZONE = '+00:00';",
+            'SET FOREIGN_KEY_CHECKS = 0;',
+            "SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';",
+            '',
+          ].join('\n')
+        );
+
+        for (const tableName of tableNames) {
+          const safeTable = escapeSqlIdentifier(tableName);
+          const [createRows] = await pool.query<RowDataPacket[]>(
+            `SHOW CREATE TABLE ${safeTable}`
+          );
+          const createSql = createRows[0]
+            ? String(
+                createRows[0]['Create Table'] ?? Object.values(createRows[0])[1] ?? ''
+              )
+            : '';
+          if (!createSql) continue;
+
+          res.write(`\n-- ------------------------------------------------------------\n`);
+          res.write(`-- Struktur tabel ${safeTable}\n`);
+          res.write(`-- ------------------------------------------------------------\n`);
+          res.write(`DROP TABLE IF EXISTS ${safeTable};\n`);
+          res.write(`${createSql};\n`);
+
+          const isMediaTable = SQL_MEDIA_TABLES.has(tableName);
+          const isAuthTable = SQL_AUTH_TABLES.has(tableName);
+
+          if (isMediaTable && !includeMedia) {
+            res.write(
+              `-- Data tabel media ${safeTable} dilewati (mode backup ringan includeMedia=0)\n`
+            );
+            continue;
+          }
+          if (isAuthTable && !includeAuth) {
+            res.write(
+              `-- Data tabel autentikasi/audit ${safeTable} dilewati demi keamanan kredensial\n`
+            );
+            continue;
+          }
+
+          let offset = 0;
+          const pageSize = isMediaTable ? 10 : 200;
+          let wroteHeaderComment = false;
+
+          while (true) {
+            const [rows] = await pool.query<RowDataPacket[]>(
+              `SELECT * FROM ${safeTable} LIMIT ? OFFSET ?`,
+              [pageSize, offset]
+            );
+            if (!rows || rows.length === 0) break;
+
+            if (!wroteHeaderComment) {
+              res.write(`\n-- Data tabel ${safeTable}\n`);
+              wroteHeaderComment = true;
+            }
+
+            const columns = Object.keys(rows[0]);
+            const colList = columns.map(escapeSqlIdentifier).join(', ');
+            const insertPrefix = `INSERT INTO ${safeTable} (${colList}) VALUES\n`;
+
+            let batchValues: string[] = [];
+            let batchBytes = insertPrefix.length;
+            const maxBatchBytes = 256 * 1024;
+
+            for (const row of rows) {
+              const serializedRow = `(${columns
+                .map((col) => formatSqlValue(row[col]))
+                .join(', ')})`;
+              if (
+                batchValues.length > 0 &&
+                (batchValues.length >= 40 ||
+                  batchBytes + serializedRow.length > maxBatchBytes)
+              ) {
+                res.write(`${insertPrefix}${batchValues.join(',\n')};\n`);
+                batchValues = [];
+                batchBytes = insertPrefix.length;
+              }
+              batchValues.push(serializedRow);
+              batchBytes += serializedRow.length + 2;
+            }
+
+            if (batchValues.length > 0) {
+              res.write(`${insertPrefix}${batchValues.join(',\n')};\n`);
+            }
+
+            if (rows.length < pageSize) break;
+            offset += rows.length;
+          }
+        }
+
+        res.write('\nSET FOREIGN_KEY_CHECKS = 1;\n');
+        res.end();
+        void logCmsRequestActivity(
+          req,
+          'BACKUP_SQL',
+          `Mengunduh backup SQL (${fileName}, media: ${includeMedia ? 'ya' : 'tidak'}, auth: ${includeAuth ? 'ya' : 'tidak'})`
+        );
+      } catch (err) {
+        if (!res.headersSent) {
+          res.status(500).json({
+            ok: false,
+            message:
+              err instanceof Error ? err.message : 'Gagal membuat file backup SQL.',
+          });
+        } else {
+          res.end('\n-- Backup SQL terhenti karena kesalahan server.\n');
+        }
+      }
+    }
+  );
 
   // Dynamic SEO Helpers (robots.txt, sitemap.xml, OpenGraph & Schema.org JSON-LD injection)
   const DEFAULT_OG_IMAGE =
@@ -5065,8 +6619,15 @@ async function startServer() {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&apos;');
 
+  const escapeHtmlText = (value: string): string =>
+    value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
   const resolveBaseUrl = (req: Request): string => {
-    const host = req.get('host');
+    const fwdHost = req.get('x-forwarded-host');
+    const host = (fwdHost ? fwdHost.split(',')[0].trim() : '') || req.get('host');
     const protoHeader = req.headers['x-forwarded-proto'];
     const proto =
       typeof protoHeader === 'string' && protoHeader.trim()
@@ -5085,44 +6646,167 @@ async function startServer() {
     return `${baseUrl}${val.startsWith('/') ? '' : '/'}${val}`;
   };
 
+  const fetchActiveTarifForSeo = async (): Promise<
+    Array<{ slug: string; title: string; navLabel: string; description: string; updatedAt?: string }>
+  > => {
+    if (dbReady) {
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT slug, title, nav_label, description, updated_at FROM cms_tarif_items WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'
+        );
+        if (rows.length > 0) {
+          return rows.map((r) => ({
+            slug: String(r.slug),
+            title: String(r.title || r.nav_label || 'Tarif Layanan'),
+            navLabel: String(r.nav_label || r.title || 'Tarif Layanan'),
+            description: String(r.description || ''),
+            updatedAt: r.updated_at ? new Date(String(r.updated_at)).toISOString() : undefined,
+          }));
+        }
+      } catch {
+        // Fallback to default tarif items
+      }
+    }
+    return DEFAULT_TARIF_ITEMS.filter((t) => t.isActive).map((t) => ({
+      slug: t.slug,
+      title: t.title,
+      navLabel: t.navLabel,
+      description: t.description,
+    }));
+  };
+
   const buildSeoHeadBlock = async (
     reqPath: string,
     baseUrl: string
-  ): Promise<{ html: string; status: number }> => {
+  ): Promise<{ html: string; status: number; robots: string; ssrFallbackHtml: string }> => {
     const cleanPath = reqPath.replace(/\/+$/, '') || '/';
-    let status = 200;
-    let title = 'P2B UIN Salatiga — Pusat Pengembangan Bisnis PTN BLU';
-    let description =
+    let canonicalPath = cleanPath;
+
+    const [siteSettings, activeTarifs] = await Promise.all([
+      dbReady
+        ? fetchSiteSettingsMap().catch(() => ({} as Record<string, string>))
+        : Promise.resolve({} as Record<string, string>),
+      fetchActiveTarifForSeo(),
+    ]);
+
+    const defaultOg = toAbsoluteSeoUrl(
+      baseUrl,
+      siteSettings.site_og_image_url || siteSettings.hero_image_url || DEFAULT_OG_IMAGE
+    );
+    const resolvedLogo = toAbsoluteSeoUrl(
+      baseUrl,
+      siteSettings.header_logo_url ||
+        'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png'
+    );
+    const resolvedPhone = siteSettings.contact_phone?.trim() || '0811-2520-4371';
+    const resolvedEmail = siteSettings.contact_email?.trim() || 'p2b@uinsalatiga.ac.id';
+    const resolvedAddress =
+      siteSettings.location_address?.trim() ||
+      'Gedung Auditorium & Student Center Prof. Dr. H. Achmadi, Jl. Lingkar Selatan Km. 02, Pulutan, Sidorejo';
+    const homeHeroTitle = siteSettings.hero_title?.trim()
+      ? `${siteSettings.hero_title.trim()} — UIN Salatiga`
+      : 'P2B UIN Salatiga — Pusat Pengembangan Bisnis PTN BLU';
+    const homeHeroDesc =
+      siteSettings.hero_subtitle?.trim().slice(0, 160) ||
       'Pusat Pengembangan Bisnis (P2B) UIN Salatiga — Unit strategis optimalisasi aset, layanan komersial, kemitraan, dan inovasi bisnis PTN BLU.';
+
+    const stripHtmlToText = (rawHtml: string): string =>
+      rawHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const extractParagraphsText = (rawContent: unknown): string => {
+      if (Array.isArray(rawContent)) {
+        return rawContent.map((p) => String(p)).join(' ').trim();
+      }
+      if (typeof rawContent === 'string' && rawContent.trim()) {
+        try {
+          const parsed = JSON.parse(rawContent) as unknown;
+          if (Array.isArray(parsed)) {
+            return parsed.map((p) => String(p)).join(' ').trim();
+          }
+        } catch {
+          return rawContent.trim();
+        }
+      }
+      return '';
+    };
+
+    let status = 200;
+    let title = homeHeroTitle;
+    let description = homeHeroDesc;
     let ogType: 'website' | 'article' = 'website';
-    let ogImage = DEFAULT_OG_IMAGE;
+    let ogImage = defaultOg;
+    let preloadHeroImage = toAbsoluteSeoUrl(
+      baseUrl,
+      siteSettings.hero_image_url || DEFAULT_OG_IMAGE
+    );
     let robots =
       'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
     let articleSection = '';
     let publishedIso = '';
-    let jsonLd: Record<string, unknown> = {
-      '@context': 'https://schema.org',
+    let modifiedIso = '';
+    let articleBodySummary = '';
+    let articleHeadline = '';
+
+    const organizationNode: Record<string, unknown> = {
       '@type': 'Organization',
+      '@id': `${baseUrl}/#organization`,
       name: 'Pusat Pengembangan Bisnis (P2B) UIN Salatiga',
       alternateName: 'P2B UIN Salatiga',
       url: baseUrl,
-      logo: 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png',
-      telephone: '0811-2520-4371',
-      email: 'p2b@uinsalatiga.ac.id',
+      logo: {
+        '@type': 'ImageObject',
+        url: resolvedLogo,
+      },
+      telephone: resolvedPhone,
+      email: resolvedEmail,
       address: {
         '@type': 'PostalAddress',
-        streetAddress:
-          'Gedung Auditorium & Student Center Prof. Dr. H. Achmadi, Jl. Lingkar Selatan Km. 02, Pulutan, Sidorejo',
+        streetAddress: resolvedAddress,
         addressLocality: 'Kota Salatiga',
         addressRegion: 'Jawa Tengah',
         postalCode: '50716',
         addressCountry: 'ID',
       },
       sameAs: [
-        'https://www.instagram.com/p2b.uinsalatiga',
-        'https://www.tiktok.com/@p2b.uin.salatiga',
+        siteSettings.footer_social_url?.trim() || 'https://www.instagram.com/p2b.uinsalatiga',
+        siteSettings.footer_tiktok_url?.trim() || 'https://www.tiktok.com/@p2b.uin.salatiga',
       ],
-      description,
+    };
+
+    const buildBreadcrumbNode = (items: Array<{ name: string; path: string }>) => ({
+      '@type': 'BreadcrumbList',
+      itemListElement: items.map((item, idx) => ({
+        '@type': 'ListItem',
+        position: idx + 1,
+        name: item.name,
+        item: `${baseUrl}${item.path}`,
+      })),
+    });
+
+    let jsonLd: Record<string, unknown> = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        organizationNode,
+        {
+          '@type': 'WebSite',
+          '@id': `${baseUrl}/#website`,
+          name: 'P2B UIN Salatiga',
+          url: baseUrl,
+          description: homeHeroDesc,
+          publisher: { '@id': `${baseUrl}/#organization` },
+        },
+      ],
     };
 
     if (cleanPath === '/silahkanmasuk' || cleanPath === '/cms') {
@@ -5130,147 +6814,334 @@ async function startServer() {
         cleanPath === '/cms'
           ? 'CMS Panel — P2B UIN Salatiga'
           : 'Masuk Portal Redaksi — P2B UIN Salatiga';
+      description = 'Portal pengelolaan konten Pusat Pengembangan Bisnis UIN Salatiga.';
+      if (siteSettings.page_login_image?.trim()) {
+        ogImage = toAbsoluteSeoUrl(baseUrl, siteSettings.page_login_image);
+      }
+      preloadHeroImage = '';
       robots = 'noindex, nofollow';
     } else if (cleanPath === '/tentang-kami') {
       title = 'Tentang P2B UIN Salatiga — Profil & Pilar Bisnis PTN BLU';
       description =
         'Mengenal profil resmi Pusat Pengembangan Bisnis (P2B) UIN Salatiga dalam pengelolaan aset, layanan komersial, dan kemitraan strategis.';
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          organizationNode,
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Tentang Kami', path: '/tentang-kami' },
+          ]),
+        ],
+      };
     } else if (cleanPath === '/visi-misi') {
       title = 'Visi & Misi — Pusat Pengembangan Bisnis UIN Salatiga';
       description =
         'Arah strategis, visi kelembagaan, dan misi pelayanan profesional Pusat Pengembangan Bisnis (P2B) Universitas Islam Negeri Salatiga.';
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          organizationNode,
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Visi & Misi', path: '/visi-misi' },
+          ]),
+        ],
+      };
     } else if (cleanPath === '/struktur-organisasi') {
       title = 'Struktur Organisasi — P2B UIN Salatiga';
       description =
         'Susunan manajemen, tata kelola, dan unit pelaksana bisnis di lingkungan Pusat Pengembangan Bisnis UIN Salatiga.';
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          organizationNode,
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Struktur Organisasi', path: '/struktur-organisasi' },
+          ]),
+        ],
+      };
     } else if (cleanPath === '/kerjasama') {
-      title = 'Kerjasama & Sewa Aset — P2B UIN Salatiga';
+      title = siteSettings.page_kerjasama_title?.trim()
+        ? `${siteSettings.page_kerjasama_title.trim()} — P2B UIN Salatiga`
+        : 'Kerjasama & Sewa Aset — P2B UIN Salatiga';
       description =
+        siteSettings.page_kerjasama_subtitle?.trim().slice(0, 160) ||
         'Daftar kemitraan strategis, pemanfaatan lahan dan bangunan, serta kerja sama operasional di lingkungan Pusat Pengembangan Bisnis UIN Salatiga.';
-    } else if (
-      cleanPath === '/tarif-layanan' ||
-      cleanPath === '/tarif-layanan/penunjang-akademik'
-    ) {
-      title = 'Tarif Layanan Penunjang Akademik — P2B UIN Salatiga';
+      if (siteSettings.page_kerjasama_image?.trim()) {
+        ogImage = toAbsoluteSeoUrl(baseUrl, siteSettings.page_kerjasama_image);
+        preloadHeroImage = ogImage;
+      }
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          organizationNode,
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Kerjasama & Sewa Aset', path: '/kerjasama' },
+          ]),
+        ],
+      };
+    } else if (cleanPath === '/tarif-layanan' || cleanPath.startsWith('/tarif-layanan/')) {
+      const requestedSlug =
+        cleanPath === '/tarif-layanan'
+          ? activeTarifs[0]?.slug || 'penunjang-akademik'
+          : decodeURIComponent(cleanPath.slice('/tarif-layanan/'.length)).trim();
+      const matchedTarif = activeTarifs.find((t) => t.slug === requestedSlug);
+
+      if (matchedTarif) {
+        canonicalPath = `/tarif-layanan/${encodeURIComponent(matchedTarif.slug)}`;
+        const tarifTitle = matchedTarif.title.trim() || matchedTarif.navLabel || 'Tarif Layanan';
+        title = `${tarifTitle} — P2B UIN Salatiga`;
+        description =
+          matchedTarif.description.trim().slice(0, 160) ||
+          'Informasi resmi daftar tarif layanan Pusat Pengembangan Bisnis UIN Salatiga.';
+        if (siteSettings.page_tarif_image?.trim()) {
+          ogImage = toAbsoluteSeoUrl(baseUrl, siteSettings.page_tarif_image);
+          preloadHeroImage = ogImage;
+        }
+        jsonLd = {
+          '@context': 'https://schema.org',
+          '@graph': [
+            organizationNode,
+            buildBreadcrumbNode([
+              { name: 'Beranda', path: '/' },
+              { name: 'Tarif Layanan', path: canonicalPath },
+              { name: tarifTitle, path: canonicalPath },
+            ]),
+          ],
+        };
+      } else {
+        status = 404;
+        title = '404 — Halaman Tidak Ditemukan · P2B UIN Salatiga';
+        description =
+          'Kategori tarif layanan yang Anda cari tidak tersedia di portal Pusat Pengembangan Bisnis UIN Salatiga.';
+        preloadHeroImage = '';
+        robots = 'noindex, nofollow';
+      }
+    } else if (cleanPath === '/magang' || cleanPath === '/magang/daftar') {
+      title =
+        cleanPath === '/magang/daftar'
+          ? 'Formulir Pendaftaran Magang — P2B UIN Salatiga'
+          : 'Magang di P2B — Open Recruitment P2B UIN Salatiga';
       description =
-        'Dokumen resmi tarif layanan penunjang akademik dan pemanfaatan aset P2B UIN Salatiga sesuai SK Rektor Nomor 29 Tahun 2024.';
-    } else if (cleanPath === '/tarif-layanan/klinik-mitra-insani') {
-      title = 'Tarif Layanan Klinik Mitra Insani — P2B UIN Salatiga';
-      description =
-        'Standar tarif layanan kesehatan Klinik Mitra Insani di lingkungan Pusat Pengembangan Bisnis UIN Salatiga.';
-    } else if (cleanPath === '/tarif-layanan/jurnal') {
-      title = 'Tarif Jurnal Ilmiah — P2B UIN Salatiga';
-      description =
-        'Pedoman tarif layanan tata kelola, penerbitan, dan pengelolaan jurnal ilmiah P2B UIN Salatiga.';
-    } else if (cleanPath === '/magang') {
-      title = 'Magang di P2B — Open Recruitment P2B UIN Salatiga';
-      description =
-        'Informasi open recruitment magang Pusat Pengembangan Bisnis (P2B) UIN Salatiga posisi Content Creator, Graphic Designer, dan Office Administrator.';
+        cleanPath === '/magang/daftar'
+          ? 'Daftar program magang Pusat Pengembangan Bisnis (P2B) UIN Salatiga dan unggah lamaran serta portofolio Anda.'
+          : 'Informasi open recruitment magang Pusat Pengembangan Bisnis (P2B) UIN Salatiga posisi Content Creator, Graphic Designer, dan Office Administrator.';
+      if (siteSettings.page_magang_image?.trim()) {
+        ogImage = toAbsoluteSeoUrl(baseUrl, siteSettings.page_magang_image);
+        preloadHeroImage = ogImage;
+      }
+      jsonLd = {
+        '@context': 'https://schema.org',
+        '@graph': [
+          organizationNode,
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Magang di P2B', path: '/magang' },
+            ...(cleanPath === '/magang/daftar'
+              ? [{ name: 'Pendaftaran Magang', path: '/magang/daftar' }]
+              : []),
+          ]),
+        ],
+      };
     } else if (cleanPath === '/semua-berita') {
       title = 'Semua Berita & Update — P2B UIN Salatiga';
       description =
         'Arsip berita resmi, pengembangan fasilitas, inovasi layanan komersial, dan program kemitraan P2B UIN Salatiga.';
-    } else if (cleanPath.startsWith('/berita/') && dbReady) {
-      const slug = decodeURIComponent(cleanPath.slice('/berita/'.length));
-      try {
-        const [rows] = await pool.query<RowDataPacket[]>(
-          'SELECT slug, category, published_date, title, excerpt, image_url, created_at, updated_at FROM cms_news WHERE slug = ? AND is_published = 1 LIMIT 1',
-          [slug]
-        );
-        if (rows.length > 0) {
-          const row = rows[0];
-          const artTitle = String(row.title);
-          const artExcerpt = String(row.excerpt);
-          title = `${artTitle} — P2B UIN Salatiga`;
-          description = artExcerpt.slice(0, 160);
-          ogType = 'article';
-          ogImage = toAbsoluteSeoUrl(baseUrl, String(row.image_url || ''));
-          articleSection = String(row.category || 'Berita');
-          publishedIso = new Date(String(row.created_at || Date.now())).toISOString();
-          const modifiedIso = new Date(String(row.updated_at || Date.now())).toISOString();
-
-          jsonLd = {
-            '@context': 'https://schema.org',
-            '@type': 'NewsArticle',
-            headline: artTitle,
-            description: artExcerpt,
-            image: [ogImage],
-            datePublished: publishedIso,
-            dateModified: modifiedIso,
-            articleSection,
-            mainEntityOfPage: {
-              '@type': 'WebPage',
-              '@id': `${baseUrl}${cleanPath}`,
-            },
-            author: {
-              '@type': 'Organization',
-              name: 'P2B UIN Salatiga',
-            },
-            publisher: {
-              '@type': 'Organization',
-              name: 'Pusat Pengembangan Bisnis UIN Salatiga',
-              logo: {
-                '@type': 'ImageObject',
-                url: 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png',
-              },
-            },
-          };
-        } else {
-          status = 404;
-          title = '404 — Halaman Tidak Ditemukan · P2B UIN Salatiga';
-          description =
-            'Halaman berita yang Anda cari tidak tersedia atau telah dipindahkan dari portal P2B UIN Salatiga.';
-          robots = 'noindex, nofollow';
-        }
-      } catch {
-        // Fallback to default metadata
+      if (siteSettings.page_berita_image?.trim()) {
+        ogImage = toAbsoluteSeoUrl(baseUrl, siteSettings.page_berita_image);
+        preloadHeroImage = ogImage;
       }
-    } else if (cleanPath.startsWith('/berita/')) {
-      // No DB fallback: allow client router to resolve bundled articles
-    } else if (cleanPath === '/') {
+
+      let archiveItems: Array<{ slug: string; title: string }> = SEED_NEWS.map((n) => ({
+        slug: n.slug,
+        title: n.title,
+      }));
+      if (dbReady) {
+        try {
+          const [rows] = await pool.query<RowDataPacket[]>(
+            'SELECT slug, title FROM cms_news WHERE is_published = 1 ORDER BY sort_order ASC, id DESC LIMIT 30'
+          );
+          if (rows.length > 0) {
+            archiveItems = rows.map((r) => ({
+              slug: String(r.slug),
+              title: String(r.title),
+            }));
+          }
+        } catch {
+          // keep seed fallback
+        }
+      }
+
       jsonLd = {
         '@context': 'https://schema.org',
-        '@type': 'WebSite',
-        name: 'P2B UIN Salatiga',
-        url: baseUrl,
-        description,
-        publisher: {
-          '@type': 'Organization',
-          name: 'Pusat Pengembangan Bisnis UIN Salatiga',
-          logo: 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png',
-          telephone: '0811-2520-4371',
-          email: 'p2b@uinsalatiga.ac.id',
-          address: {
-            '@type': 'PostalAddress',
-            streetAddress:
-              'Gedung Auditorium & Student Center Prof. Dr. H. Achmadi, Jl. Lingkar Selatan Km. 02, Pulutan, Sidorejo',
-            addressLocality: 'Kota Salatiga',
-            addressRegion: 'Jawa Tengah',
-            postalCode: '50716',
-            addressCountry: 'ID',
+        '@graph': [
+          organizationNode,
+          {
+            '@type': 'CollectionPage',
+            name: 'Semua Berita & Update — P2B UIN Salatiga',
+            description,
+            url: `${baseUrl}/semua-berita`,
+            mainEntity: {
+              '@type': 'ItemList',
+              itemListElement: archiveItems.map((item, idx) => ({
+                '@type': 'ListItem',
+                position: idx + 1,
+                name: item.title,
+                url: `${baseUrl}/berita/${encodeURIComponent(item.slug)}`,
+              })),
+            },
           },
-        },
+          buildBreadcrumbNode([
+            { name: 'Beranda', path: '/' },
+            { name: 'Semua Berita', path: '/semua-berita' },
+          ]),
+        ],
       };
+    } else if (cleanPath.startsWith('/berita/')) {
+      const slug = decodeURIComponent(cleanPath.slice('/berita/'.length));
+      let matchedArticle: {
+        slug: string;
+        category: string;
+        title: string;
+        excerpt: string;
+        bodyText: string;
+        imageUrl: string;
+        isLogoPlaceholder: boolean;
+        publishedIso: string;
+        modifiedIso: string;
+      } | null = null;
+
+      if (dbReady) {
+        try {
+          const [rows] = await pool.query<RowDataPacket[]>(
+            'SELECT slug, category, published_date, title, excerpt, content_json, content_html, image_url, is_logo_placeholder, created_at, updated_at FROM cms_news WHERE slug = ? AND is_published = 1 LIMIT 1',
+            [slug]
+          );
+          if (rows.length > 0) {
+            const row = rows[0];
+            const htmlText = row.content_html ? stripHtmlToText(String(row.content_html)) : '';
+            const arrText = extractParagraphsText(row.content_json);
+            matchedArticle = {
+              slug: String(row.slug),
+              category: String(row.category || 'Berita'),
+              title: String(row.title),
+              excerpt: String(row.excerpt || ''),
+              bodyText: htmlText || arrText || String(row.excerpt || ''),
+              imageUrl: String(row.image_url || ''),
+              isLogoPlaceholder: Number(row.is_logo_placeholder || 0) === 1,
+              publishedIso: new Date(String(row.created_at || Date.now())).toISOString(),
+              modifiedIso: new Date(String(row.updated_at || Date.now())).toISOString(),
+            };
+          }
+        } catch {
+          // fallback below if query fails
+        }
+      } else {
+        const seedMatch = SEED_NEWS.find((item) => item.slug === slug);
+        if (seedMatch) {
+          matchedArticle = {
+            slug: seedMatch.slug,
+            category: seedMatch.category,
+            title: seedMatch.title,
+            excerpt: seedMatch.excerpt,
+            bodyText: seedMatch.content.join(' '),
+            imageUrl: seedMatch.image_url,
+            isLogoPlaceholder: seedMatch.is_logo_placeholder === 1,
+            publishedIso: new Date().toISOString(),
+            modifiedIso: new Date().toISOString(),
+          };
+        }
+      }
+
+      if (matchedArticle) {
+        canonicalPath = `/berita/${encodeURIComponent(matchedArticle.slug)}`;
+        articleHeadline = matchedArticle.title;
+        title = `${matchedArticle.title} — P2B UIN Salatiga`;
+        description = matchedArticle.excerpt.slice(0, 160);
+        articleBodySummary = matchedArticle.bodyText || matchedArticle.excerpt;
+        ogType = 'article';
+        const resolvedArticleImg = matchedArticle.isLogoPlaceholder
+          ? siteSettings.page_berita_image?.trim() || defaultOg
+          : matchedArticle.imageUrl || siteSettings.page_berita_image?.trim() || defaultOg;
+        ogImage = toAbsoluteSeoUrl(baseUrl, resolvedArticleImg);
+        preloadHeroImage = ogImage;
+        articleSection = matchedArticle.category;
+        publishedIso = matchedArticle.publishedIso;
+        modifiedIso = matchedArticle.modifiedIso;
+
+        jsonLd = {
+          '@context': 'https://schema.org',
+          '@graph': [
+            organizationNode,
+            {
+              '@type': 'NewsArticle',
+              headline: matchedArticle.title,
+              description: matchedArticle.excerpt,
+              articleBody: articleBodySummary,
+              inLanguage: 'id-ID',
+              isAccessibleForFree: true,
+              image: [ogImage],
+              datePublished: publishedIso,
+              dateModified: modifiedIso,
+              articleSection,
+              mainEntityOfPage: {
+                '@type': 'WebPage',
+                '@id': `${baseUrl}${canonicalPath}`,
+              },
+              author: {
+                '@type': 'Organization',
+                name: 'P2B UIN Salatiga',
+                url: baseUrl,
+              },
+              publisher: { '@id': `${baseUrl}/#organization` },
+            },
+            buildBreadcrumbNode([
+              { name: 'Beranda', path: '/' },
+              { name: 'Semua Berita', path: '/semua-berita' },
+              { name: matchedArticle.title, path: canonicalPath },
+            ]),
+          ],
+        };
+      } else {
+        status = 404;
+        title = '404 — Halaman Tidak Ditemukan · P2B UIN Salatiga';
+        description =
+          'Halaman berita yang Anda cari tidak tersedia atau telah dipindahkan dari portal P2B UIN Salatiga.';
+        preloadHeroImage = '';
+        robots = 'noindex, nofollow';
+      }
     } else if (cleanPath !== '/') {
       status = 404;
       title = '404 — Halaman Tidak Ditemukan · P2B UIN Salatiga';
       description =
         'Halaman yang Anda cari tidak tersedia atau telah dipindahkan dari portal Pusat Pengembangan Bisnis UIN Salatiga.';
+      preloadHeroImage = '';
       robots = 'noindex, nofollow';
     }
 
-    const canonicalUrl = `${baseUrl}${cleanPath}`;
+    const canonicalUrl = `${baseUrl}${canonicalPath}`;
     const safeTitle = escapeAttr(title);
     const safeDesc = escapeAttr(description);
     const safeCanonical = escapeAttr(canonicalUrl);
     const safeImage = escapeAttr(ogImage);
     const safeJsonLd = JSON.stringify(jsonLd).replace(/<\/script>/gi, '<\\/script>');
 
+    const verificationToken = (siteSettings.google_site_verification || '')
+      .trim()
+      .replace(/^google-site-verification=/i, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+
     const articleMeta =
       ogType === 'article'
         ? [
             publishedIso
               ? `    <meta property="article:published_time" content="${escapeAttr(publishedIso)}" />`
+              : '',
+            modifiedIso
+              ? `    <meta property="article:modified_time" content="${escapeAttr(modifiedIso)}" />`
               : '',
             articleSection
               ? `    <meta property="article:section" content="${escapeAttr(articleSection)}" />`
@@ -5280,11 +7151,20 @@ async function startServer() {
             .join('\n')
         : '';
 
+    const preloadLinkTag =
+      status === 200 && !robots.includes('noindex') && preloadHeroImage
+        ? `    <link rel="preload" as="image" href="${escapeAttr(preloadHeroImage)}" fetchpriority="high" />`
+        : '';
+
     const html = [
       `    <title>${safeTitle}</title>`,
       `    <meta name="description" content="${safeDesc}" />`,
       `    <meta name="robots" content="${escapeAttr(robots)}" />`,
+      verificationToken
+        ? `    <meta name="google-site-verification" content="${escapeAttr(verificationToken)}" />`
+        : '',
       `    <link rel="canonical" href="${safeCanonical}" />`,
+      preloadLinkTag,
       `    <meta property="og:locale" content="id_ID" />`,
       `    <meta property="og:site_name" content="P2B UIN Salatiga" />`,
       `    <meta property="og:type" content="${ogType}" />`,
@@ -5302,31 +7182,179 @@ async function startServer() {
       .filter(Boolean)
       .join('\n');
 
-    return { html, status };
+    let ssrFallbackHtml = '';
+    if (status === 200 && !robots.includes('noindex')) {
+      let recentNewsLinksHtml = SEED_NEWS.map(
+        (n) =>
+          `<li><a href="/berita/${escapeAttr(encodeURIComponent(n.slug))}">${escapeHtmlText(n.title)}</a></li>`
+      ).join('');
+      const newsLinkLimit = cleanPath === '/semua-berita' ? 50 : 12;
+      if (dbReady) {
+        try {
+          const [newsLinks] = await pool.query<RowDataPacket[]>(
+            'SELECT slug, title FROM cms_news WHERE is_published = 1 ORDER BY sort_order ASC, id DESC LIMIT ?',
+            [newsLinkLimit]
+          );
+          if (newsLinks.length > 0) {
+            recentNewsLinksHtml = newsLinks
+              .map(
+                (n) =>
+                  `<li><a href="/berita/${escapeAttr(encodeURIComponent(String(n.slug)))}">${escapeHtmlText(String(n.title))}</a></li>`
+              )
+              .join('');
+          }
+        } catch {
+          // Ignore crawler summary fallback errors
+        }
+      }
+      const tarifLinksHtml = activeTarifs
+        .map(
+          (t) =>
+            `<li><a href="/tarif-layanan/${escapeAttr(encodeURIComponent(t.slug))}">${escapeHtmlText(t.navLabel)}</a></li>`
+        )
+        .join('');
+
+      let customNavLinksHtml = '';
+      if (dbReady) {
+        try {
+          const [navLinks] = await pool.query<RowDataPacket[]>(
+            "SELECT label, target FROM cms_nav_items WHERE is_active = 1 AND target LIKE '/%' ORDER BY sort_order ASC, id ASC"
+          );
+          const knownStaticPaths = new Set([
+            '/',
+            '/tentang-kami',
+            '/visi-misi',
+            '/struktur-organisasi',
+            '/kerjasama',
+            '/magang',
+            '/magang/daftar',
+            '/semua-berita',
+            '/tarif-layanan',
+          ]);
+          customNavLinksHtml = navLinks
+            .map((n) => ({
+              label: String(n.label || '').trim(),
+              target: String(n.target || '').trim(),
+            }))
+            .filter(
+              (n) =>
+                n.label &&
+                n.target.startsWith('/') &&
+                !knownStaticPaths.has(n.target) &&
+                !n.target.startsWith('/tarif-layanan/')
+            )
+            .map(
+              (n) =>
+                `<li><a href="${escapeAttr(n.target)}">${escapeHtmlText(n.label)}</a></li>`
+            )
+            .join('');
+        } catch {
+          // Ignore fallback errors
+        }
+      }
+
+      const mainSectionHtml =
+        ogType === 'article' && articleHeadline
+          ? `<article>
+            <h1>${escapeHtmlText(articleHeadline)}</h1>
+            <p>${escapeHtmlText(description)}</p>
+            ${
+              articleBodySummary && articleBodySummary !== description
+                ? `<p>${escapeHtmlText(articleBodySummary)}</p>`
+                : ''
+            }
+          </article>`
+          : `<h1>${escapeHtmlText(title)}</h1>
+          <p>${escapeHtmlText(articleBodySummary || description)}</p>`;
+
+      ssrFallbackHtml = `
+      <noscript>
+        <main>
+          ${mainSectionHtml}
+          <nav aria-label="Peta navigasi P2B UIN Salatiga">
+            <ul>
+              <li><a href="/">Beranda P2B UIN Salatiga</a></li>
+              <li><a href="/tentang-kami">Tentang Kami</a></li>
+              <li><a href="/visi-misi">Visi &amp; Misi</a></li>
+              <li><a href="/struktur-organisasi">Struktur Organisasi</a></li>
+              <li><a href="/kerjasama">Kerjasama &amp; Sewa Aset</a></li>
+              ${tarifLinksHtml}
+              ${customNavLinksHtml}
+              <li><a href="/magang">Magang di P2B</a></li>
+              <li><a href="/magang/daftar">Formulir Pendaftaran Magang</a></li>
+              <li><a href="/semua-berita">Semua Berita &amp; Update</a></li>
+              ${recentNewsLinksHtml}
+            </ul>
+          </nav>
+        </main>
+      </noscript>`;
+    }
+
+    return { html, status, robots, ssrFallbackHtml };
   };
 
-  const injectSeoIntoHtml = (html: string, seoHeadBlock: string): string => {
+  const resolveCustomFaviconUrl = async (): Promise<string | null> => {
+    if (!dbReady) return null;
+    try {
+      const settings = await fetchSiteSettingsMap();
+      const raw = (settings.site_favicon_url || '').trim();
+      if (raw && (/^https?:\/\//i.test(raw) || raw.startsWith('/'))) {
+        return raw;
+      }
+    } catch {
+      // ignore fallback
+    }
+    return null;
+  };
+
+  const injectSeoIntoHtml = (
+    html: string,
+    seoHeadBlock: string,
+    customFaviconUrl?: string | null,
+    ssrFallbackHtml?: string
+  ): string => {
+    let resultHtml = html;
+    if (customFaviconUrl) {
+      const safeFav = escapeAttr(customFaviconUrl);
+      resultHtml = resultHtml.replace(
+        /<link rel="(?:icon|shortcut icon|apple-touch-icon)"[^>]*href="[^"]*"[^>]*>/gi,
+        (tag) => tag.replace(/href="[^"]*"/i, `href="${safeFav}"`)
+      );
+    }
     const markerRegex =
       /<!-- P2B_SEO_HEAD_START -->[\s\S]*?<!-- P2B_SEO_HEAD_END -->/;
-    if (markerRegex.test(html)) {
-      return html.replace(
+    if (markerRegex.test(resultHtml)) {
+      resultHtml = resultHtml.replace(
         markerRegex,
         `<!-- P2B_SEO_HEAD_START -->\n${seoHeadBlock}\n    <!-- P2B_SEO_HEAD_END -->`
       );
+    } else {
+      resultHtml = resultHtml.replace('</head>', `${seoHeadBlock}\n  </head>`);
     }
-    return html.replace('</head>', `${seoHeadBlock}\n  </head>`);
+    if (ssrFallbackHtml) {
+      resultHtml = resultHtml.replace(
+        '<div id="root"></div>',
+        `<div id="root">${ssrFallbackHtml}</div>`
+      );
+    }
+    return resultHtml;
   };
 
   app.get('/robots.txt', (req: Request, res: Response) => {
     const baseUrl = resolveBaseUrl(req);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(
       [
         'User-agent: *',
         'Allow: /',
+        'Allow: /api/media/',
         'Disallow: /cms',
         'Disallow: /silahkanmasuk',
         'Disallow: /api/cms/',
+        'Disallow: /api/auth/',
+        'Disallow: /api/auth-setup/',
+        'Disallow: /ws/',
         '',
         `Sitemap: ${baseUrl}/sitemap.xml`,
       ].join('\n')
@@ -5335,50 +7363,151 @@ async function startServer() {
 
   app.get('/sitemap.xml', async (req: Request, res: Response) => {
     const baseUrl = resolveBaseUrl(req);
+    const activeTarifs = await fetchActiveTarifForSeo();
+    const todayIso = new Date().toISOString();
+
     const staticPaths = [
-      { path: '/', priority: '1.0', changefreq: 'daily' },
-      { path: '/tentang-kami', priority: '0.8', changefreq: 'monthly' },
-      { path: '/visi-misi', priority: '0.8', changefreq: 'monthly' },
-      { path: '/struktur-organisasi', priority: '0.8', changefreq: 'monthly' },
-      { path: '/kerjasama', priority: '0.8', changefreq: 'weekly' },
-      { path: '/tarif-layanan/penunjang-akademik', priority: '0.8', changefreq: 'monthly' },
-      { path: '/tarif-layanan/klinik-mitra-insani', priority: '0.7', changefreq: 'monthly' },
-      { path: '/tarif-layanan/jurnal', priority: '0.7', changefreq: 'monthly' },
-      { path: '/magang', priority: '0.8', changefreq: 'weekly' },
-      { path: '/semua-berita', priority: '0.9', changefreq: 'daily' },
+      { path: '/', priority: '1.0', changefreq: 'daily', lastmod: todayIso },
+      { path: '/tentang-kami', priority: '0.8', changefreq: 'monthly', lastmod: todayIso },
+      { path: '/visi-misi', priority: '0.8', changefreq: 'monthly', lastmod: todayIso },
+      { path: '/struktur-organisasi', priority: '0.8', changefreq: 'monthly', lastmod: todayIso },
+      { path: '/kerjasama', priority: '0.8', changefreq: 'weekly', lastmod: todayIso },
+      ...activeTarifs.map((t) => ({
+        path: `/tarif-layanan/${encodeURIComponent(t.slug)}`,
+        priority: '0.8',
+        changefreq: 'monthly',
+        lastmod: t.updatedAt || todayIso,
+      })),
+      { path: '/magang', priority: '0.8', changefreq: 'weekly', lastmod: todayIso },
+      { path: '/magang/daftar', priority: '0.6', changefreq: 'monthly', lastmod: todayIso },
+      { path: '/semua-berita', priority: '0.9', changefreq: 'daily', lastmod: todayIso },
     ];
 
     const urlEntries: string[] = staticPaths.map(
       (item) => `  <url>
     <loc>${escapeXml(`${baseUrl}${item.path}`)}</loc>
+    <lastmod>${escapeXml(item.lastmod)}</lastmod>
     <changefreq>${item.changefreq}</changefreq>
     <priority>${item.priority}</priority>
   </url>`
     );
 
+    let addedNewsToSitemap = false;
     if (dbReady) {
       try {
         const [newsRows] = await pool.query<RowDataPacket[]>(
-          'SELECT slug, updated_at FROM cms_news WHERE is_published = 1 ORDER BY sort_order ASC, id DESC'
+          'SELECT slug, title, image_url, updated_at FROM cms_news WHERE is_published = 1 ORDER BY sort_order ASC, id DESC'
         );
         for (const row of newsRows) {
           const lastMod = new Date(String(row.updated_at || Date.now())).toISOString();
+          const imgRaw = String(row.image_url || '').trim();
+          const imageTag = imgRaw
+            ? `\n    <image:image>\n      <image:loc>${escapeXml(toAbsoluteSeoUrl(baseUrl, imgRaw))}</image:loc>\n      <image:title>${escapeXml(String(row.title || 'Berita P2B UIN Salatiga'))}</image:title>\n    </image:image>`
+            : '';
           urlEntries.push(`  <url>
     <loc>${escapeXml(`${baseUrl}/berita/${encodeURIComponent(String(row.slug))}`)}</loc>
     <lastmod>${lastMod}</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
+    <priority>0.8</priority>${imageTag}
   </url>`);
+          addedNewsToSitemap = true;
         }
       } catch {
-        // Fallback to static paths only if DB query fails
+        // Fallback to seed news below if DB query fails
+      }
+    }
+    if (!addedNewsToSitemap) {
+      for (const item of SEED_NEWS) {
+        const imageTag = item.image_url
+          ? `\n    <image:image>\n      <image:loc>${escapeXml(toAbsoluteSeoUrl(baseUrl, item.image_url))}</image:loc>\n      <image:title>${escapeXml(item.title)}</image:title>\n    </image:image>`
+          : '';
+        urlEntries.push(`  <url>
+    <loc>${escapeXml(`${baseUrl}/berita/${encodeURIComponent(item.slug)}`)}</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>${imageTag}
+  </url>`);
       }
     }
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.send(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlEntries.join('\n')}\n</urlset>`
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlEntries.join('\n')}\n</urlset>`
     );
+  });
+
+  app.get('/rss.xml', async (req: Request, res: Response) => {
+    const baseUrl = resolveBaseUrl(req);
+    const nowRfc822 = new Date().toUTCString();
+    let items: Array<{
+      slug: string;
+      category: string;
+      title: string;
+      excerpt: string;
+      pubDate: string;
+    }> = [];
+
+    if (dbReady) {
+      try {
+        const [rows] = await pool.query<RowDataPacket[]>(
+          'SELECT slug, category, title, excerpt, created_at, updated_at FROM cms_news WHERE is_published = 1 ORDER BY sort_order ASC, id DESC LIMIT 50'
+        );
+        items = rows.map((row) => ({
+          slug: String(row.slug),
+          category: String(row.category || 'Berita'),
+          title: String(row.title),
+          excerpt: String(row.excerpt || ''),
+          pubDate: new Date(String(row.created_at || row.updated_at || Date.now())).toUTCString(),
+        }));
+      } catch {
+        // Fallback to bundled news below
+      }
+    }
+
+    if (items.length === 0) {
+      items = SEED_NEWS.map((item) => ({
+        slug: item.slug,
+        category: item.category,
+        title: item.title,
+        excerpt: item.excerpt,
+        pubDate: nowRfc822,
+      }));
+    }
+
+    const itemsXml = items
+      .map((item) => {
+        const articleUrl = `${baseUrl}/berita/${encodeURIComponent(item.slug)}`;
+        return `    <item>
+      <title>${escapeXml(item.title)}</title>
+      <link>${escapeXml(articleUrl)}</link>
+      <guid isPermaLink="true">${escapeXml(articleUrl)}</guid>
+      <category>${escapeXml(item.category)}</category>
+      <pubDate>${escapeXml(item.pubDate)}</pubDate>
+      <description>${escapeXml(item.excerpt)}</description>
+    </item>`;
+      })
+      .join('\n');
+
+    res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(`<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Berita &amp; Update — P2B UIN Salatiga</title>
+    <link>${escapeXml(`${baseUrl}/semua-berita`)}</link>
+    <atom:link href="${escapeXml(`${baseUrl}/rss.xml`)}" rel="self" type="application/rss+xml" />
+    <description>Kabar resmi, pengembangan fasilitas, inovasi layanan komersial, dan kemitraan strategis Pusat Pengembangan Bisnis (P2B) UIN Salatiga.</description>
+    <language>id-ID</language>
+    <lastBuildDate>${escapeXml(nowRfc822)}</lastBuildDate>
+${itemsXml}
+  </channel>
+</rss>`);
+  });
+
+  // Explicit JSON 404 for unknown /api/* endpoints so probes are logged and never fall through to HTML
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, message: 'Endpoint API tidak ditemukan.' });
   });
 
   // Vite dev middleware vs static production serving with SSR OpenGraph & SEO head injection
@@ -5399,13 +7528,25 @@ async function startServer() {
         const templatePath = path.resolve(process.cwd(), 'index.html');
         const rawHtml = fs.readFileSync(templatePath, 'utf-8');
         const baseUrl = resolveBaseUrl(req);
-        const seoResult = await buildSeoHeadBlock(req.path, baseUrl);
-        const withSeo = injectSeoIntoHtml(rawHtml, seoResult.html);
+        const [seoResult, customFaviconUrl] = await Promise.all([
+          buildSeoHeadBlock(req.path, baseUrl),
+          resolveCustomFaviconUrl(),
+        ]);
+        const withSeo = injectSeoIntoHtml(
+          rawHtml,
+          seoResult.html,
+          customFaviconUrl,
+          seoResult.ssrFallbackHtml
+        );
         const transformed = await vite.transformIndexHtml(req.originalUrl, withSeo);
-        res
-          .status(seoResult.status)
-          .set({ 'Content-Type': 'text/html; charset=utf-8' })
-          .end(transformed);
+        const extraHeaders: Record<string, string> = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        };
+        if (seoResult.robots.includes('noindex')) {
+          extraHeaders['X-Robots-Tag'] = 'noindex, nofollow';
+        }
+        res.status(seoResult.status).set(extraHeaders).end(transformed);
       } catch (err) {
         next(err);
       }
@@ -5421,12 +7562,24 @@ async function startServer() {
       }
       const rawHtml = fs.readFileSync(indexFile, 'utf-8');
       const baseUrl = resolveBaseUrl(req);
-      const seoResult = await buildSeoHeadBlock(req.path, baseUrl);
-      const withSeo = injectSeoIntoHtml(rawHtml, seoResult.html);
-      res
-        .status(seoResult.status)
-        .set({ 'Content-Type': 'text/html; charset=utf-8' })
-        .end(withSeo);
+      const [seoResult, customFaviconUrl] = await Promise.all([
+        buildSeoHeadBlock(req.path, baseUrl),
+        resolveCustomFaviconUrl(),
+      ]);
+      const withSeo = injectSeoIntoHtml(
+        rawHtml,
+        seoResult.html,
+        customFaviconUrl,
+        seoResult.ssrFallbackHtml
+      );
+      const extraHeaders: Record<string, string> = {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      };
+      if (seoResult.robots.includes('noindex')) {
+        extraHeaders['X-Robots-Tag'] = 'noindex, nofollow';
+      }
+      res.status(seoResult.status).set(extraHeaders).end(withSeo);
     });
   }
 

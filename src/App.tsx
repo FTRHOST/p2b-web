@@ -3,21 +3,40 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { ScrollTrigger } from './lib/gsap';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { Navbar, NavPageTarget } from './components/Navbar';
 import { HomePageRenderer } from './components/HomePageRenderer';
-import { AllNewsPage } from './components/AllNewsPage';
-import { MagangPage } from './components/MagangPage';
-import { MagangRegisterPage } from './components/MagangRegisterPage';
-import { KerjasamaPage } from './components/KerjasamaPage';
-import { TarifLayananPage } from './components/TarifLayananPage';
-import { NewsDetailPage } from './components/NewsDetailPage';
-import { CmsLoginPage } from './components/CmsLoginPage';
-import { CmsDashboard } from './components/CmsDashboard';
-import { NotFoundPage } from './components/NotFoundPage';
+
+const AllNewsPage = lazy(() =>
+  import('./components/AllNewsPage').then((m) => ({ default: m.AllNewsPage }))
+);
+const MagangPage = lazy(() =>
+  import('./components/MagangPage').then((m) => ({ default: m.MagangPage }))
+);
+const MagangRegisterPage = lazy(() =>
+  import('./components/MagangRegisterPage').then((m) => ({ default: m.MagangRegisterPage }))
+);
+const KerjasamaPage = lazy(() =>
+  import('./components/KerjasamaPage').then((m) => ({ default: m.KerjasamaPage }))
+);
+const TarifLayananPage = lazy(() =>
+  import('./components/TarifLayananPage').then((m) => ({ default: m.TarifLayananPage }))
+);
+const NewsDetailPage = lazy(() =>
+  import('./components/NewsDetailPage').then((m) => ({ default: m.NewsDetailPage }))
+);
+const CmsLoginPage = lazy(() =>
+  import('./components/CmsLoginPage').then((m) => ({ default: m.CmsLoginPage }))
+);
+const CmsDashboard = lazy(() =>
+  import('./components/CmsDashboard').then((m) => ({ default: m.CmsDashboard }))
+);
+const NotFoundPage = lazy(() =>
+  import('./components/NotFoundPage').then((m) => ({ default: m.NotFoundPage }))
+);
 import {
   authClient,
   clearInMemoryAuthToken,
@@ -42,8 +61,10 @@ import {
   HomeBlockItem,
   getDefaultBlocksWithIds,
 } from './data/homeBuilderDefaults';
+import { defaultNavItems } from './data/defaultNav';
 import {
   CmsDatabaseInfo,
+  CmsNavItem,
   CmsUser,
   MagangGalleryItem,
   MagangPositionItem,
@@ -51,7 +72,8 @@ import {
   PartnerLogoItem,
   SiteSettings,
 } from './types/cms';
-import { applyPageSeo } from './utils/seo';
+import { applyGoogleSiteVerification, applyPageSeo, applySiteFavicon } from './utils/seo';
+import { SiteNavigationContext } from './context/SiteNavigationContext';
 
 interface RouteState {
   page: NavPageTarget;
@@ -209,6 +231,7 @@ export default function App() {
   const [siteSettings, setSiteSettings] = useState<SiteSettings>({});
   const [homeBlocks, setHomeBlocks] = useState<HomeBlockItem[]>(DEFAULT_HOME_BLOCKS);
   const [tarifItems, setTarifItems] = useState<TarifItem[]>(DEFAULT_TARIF_ITEMS);
+  const [navItems, setNavItems] = useState<CmsNavItem[]>(defaultNavItems);
   const [bootstrapReady, setBootstrapReady] = useState<boolean>(false);
   const [route, setRoute] = useState<RouteState>(() =>
     getRouteFromLocation(window.location.pathname, window.location.hash)
@@ -224,6 +247,13 @@ export default function App() {
   });
 
   const markVersionSyncedRef = useRef<(version?: string | null) => void>(() => {});
+  const pendingSectionScrollRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+  }, []);
 
   const fetchPublicBootstrap = useCallback(async () => {
     try {
@@ -240,6 +270,7 @@ export default function App() {
         settings?: SiteSettings;
         homeBlocks?: HomeBlockItem[];
         tarifItems?: TarifItem[];
+        navItems?: CmsNavItem[];
       };
       if (data.ok) {
         if (data.version) {
@@ -268,6 +299,9 @@ export default function App() {
         }
         if (Array.isArray(data.tarifItems)) {
           setTarifItems(data.tarifItems);
+        }
+        if (Array.isArray(data.navItems) && data.navItems.length > 0) {
+          setNavItems(data.navItems);
         }
       }
     } catch {
@@ -308,6 +342,7 @@ export default function App() {
   }, []);
 
   const navigatePath = useCallback((nextPath: string, replace = false) => {
+    pendingSectionScrollRef.current = null;
     const normalized = normalizePathname(nextPath);
     if (replace) {
       window.history.replaceState(null, '', normalized);
@@ -316,7 +351,6 @@ export default function App() {
     }
     setPathname(normalized);
     setRoute(getRouteFromLocation(normalized, ''));
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   // Validate CMS session whenever user accesses /cms or /silahkanmasuk
@@ -405,9 +439,9 @@ export default function App() {
       navigateToPage('all-news');
       return;
     }
+    pendingSectionScrollRef.current = null;
     if (target === 'not-found') {
       setRoute({ page: 'not-found', articleId: null });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     const defaultTarifSlug = tarifItems[0]?.slug || 'penunjang-akademik';
@@ -426,15 +460,14 @@ export default function App() {
           }
         : { page: target, articleId: null }
     );
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const navigateToArticle = (articleId: string) => {
+    pendingSectionScrollRef.current = null;
     const nextPath = `/berita/${encodeURIComponent(articleId)}`;
     window.history.pushState(null, '', nextPath);
     setPathname(nextPath);
     setRoute({ page: 'news-detail', articleId });
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const navigateToSection = (
@@ -448,18 +481,26 @@ export default function App() {
       navigateToPage('all-news');
       return;
     }
-    navigateToPage('home');
-    if (target !== 'top') {
-      window.setTimeout(() => {
-        document.getElementById(target)?.scrollIntoView({ behavior: 'smooth' });
-      }, 80);
+    if (target === 'top') {
+      if (pathname === '/') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      navigateToPage('home');
+      return;
     }
+    if (pathname === '/') {
+      document.getElementById(target)?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
+    pendingSectionScrollRef.current = target;
+    navigatePath('/');
   };
 
   const handleNavigateTarget = useCallback(
     (rawTarget: string) => {
       const target = rawTarget.trim();
-      if (!target) {
+      if (!target || /^(javascript|data|vbscript):/i.test(target)) {
         navigatePath('/');
         return;
       }
@@ -467,8 +508,9 @@ export default function App() {
         window.location.href = target;
         return;
       }
-      if (target.startsWith('#')) {
-        const id = target.slice(1);
+      const normalizedHashTarget = target.startsWith('/#') ? target.slice(1) : target;
+      if (normalizedHashTarget.startsWith('#')) {
+        const id = normalizedHashTarget.slice(1);
         if (id === 'who-we-are') {
           navigatePath('/tentang-kami');
           return;
@@ -477,17 +519,25 @@ export default function App() {
           navigatePath('/semua-berita');
           return;
         }
-        navigatePath('/');
-        if (id && id !== 'top') {
-          window.setTimeout(() => {
-            document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
-          }, 80);
+        if (!id || id === 'top') {
+          if (pathname === '/') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+          }
+          navigatePath('/');
+          return;
         }
+        if (pathname === '/') {
+          document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+          return;
+        }
+        pendingSectionScrollRef.current = id;
+        navigatePath('/');
         return;
       }
       navigatePath(target);
     },
-    [navigatePath]
+    [navigatePath, pathname]
   );
 
   const matchedArticle =
@@ -500,6 +550,22 @@ export default function App() {
     route.page === 'news-detail' && !matchedArticle && bootstrapReady;
   const effectivePage: NavPageTarget = isArticleNotFound ? 'not-found' : route.page;
   const selectedArticle = matchedArticle;
+
+  // Always open newly navigated pages from the very top (0, 0) before paint
+  useLayoutEffect(() => {
+    const pendingId = pendingSectionScrollRef.current;
+    if (pendingId) {
+      pendingSectionScrollRef.current = null;
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+      window.setTimeout(() => {
+        document.getElementById(pendingId)?.scrollIntoView({ behavior: 'smooth' });
+      }, 90);
+      return;
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [pathname, effectivePage, route.articleId, route.tarifCategory]);
 
   // Keep GSAP ScrollTrigger positions synced across font loading, SPA routes, and CMS updates
   useEffect(() => {
@@ -520,9 +586,22 @@ export default function App() {
     };
   }, [pathname, effectivePage, newsArticles.length, siteSettings, homeBlocks.length, bootstrapReady]);
 
+  // Sync browser favicon & Google Search Console verification tag with CMS settings
+  useEffect(() => {
+    applySiteFavicon(siteSettings.site_favicon_url);
+  }, [siteSettings.site_favicon_url]);
+
+  useEffect(() => {
+    applyGoogleSiteVerification(siteSettings.google_site_verification);
+  }, [siteSettings.google_site_verification]);
+
   // Dynamic OpenGraph, Twitter Card, Canonical & Schema.org JSON-LD synchronization
   useEffect(() => {
     const origin = window.location.origin;
+    const defaultOgImage =
+      siteSettings.site_og_image_url?.trim() ||
+      siteSettings.hero_image_url?.trim() ||
+      undefined;
 
     if (pathname === '/silahkanmasuk' || pathname === '/cms') {
       applyPageSeo({
@@ -532,6 +611,7 @@ export default function App() {
             : 'Masuk Portal Redaksi — P2B UIN Salatiga',
         description: 'Portal pengelolaan konten Pusat Pengembangan Bisnis UIN Salatiga.',
         path: pathname,
+        image: siteSettings.page_login_image?.trim() || defaultOgImage,
         robots: 'noindex, nofollow',
       });
       return;
@@ -543,6 +623,7 @@ export default function App() {
         description:
           'Halaman yang Anda cari tidak tersedia atau telah dipindahkan dari portal Pusat Pengembangan Bisnis UIN Salatiga.',
         path: pathname,
+        image: siteSettings.page_404_image?.trim() || defaultOgImage,
         robots: 'noindex, nofollow',
       });
       return;
@@ -551,22 +632,38 @@ export default function App() {
     if (effectivePage === 'news-detail' && selectedArticle) {
       const articlePath = `/berita/${encodeURIComponent(selectedArticle.id)}`;
       const desc = selectedArticle.excerpt.slice(0, 160);
+      const articleOgImage = selectedArticle.isLogoPlaceholder
+        ? siteSettings.page_berita_image?.trim() || defaultOgImage || selectedArticle.image
+        : selectedArticle.image || siteSettings.page_berita_image?.trim() || defaultOgImage;
+      const rawBodyText = selectedArticle.contentHtml?.trim()
+        ? selectedArticle.contentHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+        : (selectedArticle.content || []).join(' ').trim();
+      const resolvedOrgLogo = siteSettings.header_logo_url?.trim()
+        ? siteSettings.header_logo_url.trim().startsWith('http')
+          ? siteSettings.header_logo_url.trim()
+          : `${origin}${siteSettings.header_logo_url.trim()}`
+        : 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png';
       applyPageSeo({
         title: `${selectedArticle.title} — P2B UIN Salatiga`,
         description: desc,
         path: articlePath,
         type: 'article',
-        image: selectedArticle.image,
+        image: articleOgImage,
         section: selectedArticle.category,
         jsonLd: {
           '@context': 'https://schema.org',
           '@type': 'NewsArticle',
           headline: selectedArticle.title,
           description: selectedArticle.excerpt,
+          articleBody: rawBodyText || selectedArticle.excerpt,
+          inLanguage: 'id-ID',
+          isAccessibleForFree: true,
           image: [
-            selectedArticle.image.startsWith('http')
-              ? selectedArticle.image
-              : `${origin}${selectedArticle.image}`,
+            articleOgImage
+              ? articleOgImage.startsWith('http')
+                ? articleOgImage
+                : `${origin}${articleOgImage}`
+              : `${origin}/`,
           ],
           articleSection: selectedArticle.category,
           mainEntityOfPage: {
@@ -576,13 +673,15 @@ export default function App() {
           author: {
             '@type': 'Organization',
             name: 'P2B UIN Salatiga',
+            url: origin,
           },
           publisher: {
             '@type': 'Organization',
             name: 'Pusat Pengembangan Bisnis UIN Salatiga',
+            url: origin,
             logo: {
               '@type': 'ImageObject',
-              url: 'https://pusatbisnis.uinsalatiga.ac.id/wp-content/uploads/2023/08/logo_ico_2.png',
+              url: resolvedOrgLogo,
             },
           },
         },
@@ -596,6 +695,7 @@ export default function App() {
         description:
           'Mengenal profil resmi Pusat Pengembangan Bisnis (P2B) UIN Salatiga dalam pengelolaan aset, layanan komersial, dan kemitraan strategis.',
         path: '/tentang-kami',
+        image: defaultOgImage,
       });
       return;
     }
@@ -606,6 +706,7 @@ export default function App() {
         description:
           'Arah strategis, visi kelembagaan, dan misi pelayanan profesional Pusat Pengembangan Bisnis (P2B) Universitas Islam Negeri Salatiga.',
         path: '/visi-misi',
+        image: defaultOgImage,
       });
       return;
     }
@@ -616,6 +717,7 @@ export default function App() {
         description:
           'Susunan manajemen, tata kelola, dan unit pelaksana bisnis di lingkungan Pusat Pengembangan Bisnis UIN Salatiga.',
         path: '/struktur-organisasi',
+        image: defaultOgImage,
       });
       return;
     }
@@ -629,7 +731,7 @@ export default function App() {
         title: `${ksTitle} — P2B UIN Salatiga`,
         description: ksDesc,
         path: '/kerjasama',
-        image: siteSettings.page_kerjasama_image,
+        image: siteSettings.page_kerjasama_image?.trim() || defaultOgImage,
       });
       return;
     }
@@ -644,7 +746,7 @@ export default function App() {
         title: `${tarifDocTitle} — P2B UIN Salatiga`,
         description: tarifDesc,
         path: activeCat ? `/tarif-layanan/${activeCat.slug}` : '/tarif-layanan',
-        image: siteSettings.page_tarif_image,
+        image: siteSettings.page_tarif_image?.trim() || defaultOgImage,
       });
       return;
     }
@@ -655,6 +757,7 @@ export default function App() {
         description:
           'Informasi open recruitment magang Pusat Pengembangan Bisnis (P2B) UIN Salatiga posisi Content Creator, Graphic Designer, dan Office Administrator.',
         path: '/magang',
+        image: siteSettings.page_magang_image?.trim() || defaultOgImage,
       });
       return;
     }
@@ -665,6 +768,7 @@ export default function App() {
         description:
           'Daftar program magang Pusat Pengembangan Bisnis (P2B) UIN Salatiga dan unggah lamaran serta portofolio Anda.',
         path: '/magang/daftar',
+        image: siteSettings.page_magang_image?.trim() || defaultOgImage,
       });
       return;
     }
@@ -675,6 +779,7 @@ export default function App() {
         description:
           'Arsip berita resmi, pengembangan fasilitas, inovasi layanan komersial, dan program kemitraan P2B UIN Salatiga.',
         path: '/semua-berita',
+        image: siteSettings.page_berita_image?.trim() || defaultOgImage,
       });
       return;
     }
@@ -689,7 +794,7 @@ export default function App() {
       title: homeTitle,
       description: homeDesc,
       path: '/',
-      image: siteSettings.hero_image_url,
+      image: defaultOgImage,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebSite',
@@ -730,10 +835,22 @@ export default function App() {
 
     return (
       <MotionConfig reducedMotion="user">
-        <CmsLoginPage
-          onLoginSuccess={handleCmsLoginSuccess}
-          onBackHome={() => navigateToPage('home')}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F6F3EC] flex items-center justify-center p-6">
+              <div className="rounded-3xl bg-white/75 backdrop-blur-xl border border-[#C9A45A]/30 px-8 py-6 text-sm text-[#164234]">
+                Memuat halaman masuk...
+              </div>
+            </div>
+          }
+        >
+          <CmsLoginPage
+            logoUrl={siteSettings.header_logo_url}
+            heroImageUrl={siteSettings.page_login_image}
+            onLoginSuccess={handleCmsLoginSuccess}
+            onBackHome={() => navigateToPage('home')}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -752,14 +869,25 @@ export default function App() {
 
     return (
       <MotionConfig reducedMotion="user">
-        <CmsDashboard
-          user={cmsUser}
-          token={cmsToken}
-          dbInfo={cmsDbInfo}
-          onViewPublicSite={() => navigateToPage('home')}
-          onLogout={() => void handleCmsLogout()}
-          onPublicDataChanged={() => void fetchPublicBootstrap()}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F6F3EC] flex items-center justify-center p-6">
+              <div className="rounded-3xl bg-white/75 backdrop-blur-xl border border-[#C9A45A]/30 px-8 py-6 text-sm text-[#164234]">
+                Memuat dashboard CMS...
+              </div>
+            </div>
+          }
+        >
+          <CmsDashboard
+            user={cmsUser}
+            token={cmsToken}
+            dbInfo={cmsDbInfo}
+            logoUrl={siteSettings.header_logo_url}
+            onViewPublicSite={() => navigateToPage('home')}
+            onLogout={() => void handleCmsLogout()}
+            onPublicDataChanged={() => void fetchPublicBootstrap()}
+          />
+        </Suspense>
       </MotionConfig>
     );
   }
@@ -786,14 +914,23 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <Navbar
-        currentPage={effectivePage}
-        currentPath={pathname}
-        settings={siteSettings}
-        tarifItems={tarifItems}
-        onNavigatePage={navigateToPage}
-        onNavigateTarget={handleNavigateTarget}
-      />
+      <SiteNavigationContext.Provider
+        value={{
+          navItems,
+          tarifItems,
+          settings: siteSettings,
+          onNavigateTarget: handleNavigateTarget,
+        }}
+      >
+        <Navbar
+          currentPage={effectivePage}
+          currentPath={pathname}
+          navItems={navItems}
+          settings={siteSettings}
+          tarifItems={tarifItems}
+          onNavigatePage={navigateToPage}
+          onNavigateTarget={handleNavigateTarget}
+        />
 
       {isWaitingArticleBootstrap ? (
         <main className="min-h-screen bg-[#F6F3EC] flex items-center justify-center p-6">
@@ -801,75 +938,89 @@ export default function App() {
             Memuat berita...
           </div>
         </main>
-      ) : effectivePage === 'not-found' ? (
-        <NotFoundPage
-          path={pathname}
-          settings={siteSettings}
-          onBackHome={() => navigateToPage('home')}
-          onOpenAllNews={() => navigateToPage('all-news')}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'news-detail' && selectedArticle ? (
-        <NewsDetailPage
-          article={selectedArticle}
-          articles={newsArticles}
-          settings={siteSettings}
-          onOpenAllNews={() => navigateToPage('all-news')}
-          onSelectArticle={navigateToArticle}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'all-news' ? (
-        <AllNewsPage
-          articles={newsArticles}
-          categories={newsCategories.map((c) => c.name)}
-          onBackHome={() => navigateToPage('home')}
-          onSelectArticle={navigateToArticle}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'kerjasama' ? (
-        <KerjasamaPage
-          settings={siteSettings}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'tarif-layanan' ? (
-        <TarifLayananPage
-          settings={siteSettings}
-          tarifItems={tarifItems}
-          activeCategorySlug={route.tarifCategory}
-          onSelectCategory={(slug) => navigatePath(`/tarif-layanan/${slug}`)}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'magang' ? (
-        <MagangPage
-          settings={siteSettings}
-          galleryItems={magangGallery}
-          positions={magangPositions}
-          onOpenRegisterPage={() => navigateToPage('magang-register')}
-          onNavigateSection={navigateToSection}
-        />
-      ) : effectivePage === 'magang-register' ? (
-        <MagangRegisterPage
-          settings={siteSettings}
-          positions={magangPositions}
-          onBackToMagang={() => navigateToPage('magang')}
-          onNavigateSection={navigateToSection}
-        />
-      ) : isBuilderPage ? (
-        <HomePageRenderer
-          pageSlug={activeBuilderPageSlug}
-          blocks={getBuilderBlocksForPage(activeBuilderPageSlug)}
-          settings={siteSettings}
-          newsArticles={newsArticles}
-          newsCategories={newsCategories.map((c) => c.name)}
-          partnerLogos={partnerLogos}
-          magangGallery={magangGallery}
-          magangPositions={magangPositions}
-          onOpenAbout={() => navigateToPage('about')}
-          onNavigateTarget={handleNavigateTarget}
-          onViewAllNews={() => navigateToPage('all-news')}
-          onSelectArticle={navigateToArticle}
-        />
-      ) : null}
+      ) : (
+        <Suspense
+          fallback={
+            <main className="min-h-screen bg-[#F6F3EC] flex items-center justify-center p-6">
+              <div className="rounded-3xl bg-white/75 backdrop-blur-xl border border-[#C9A45A]/30 px-8 py-6 text-sm text-[#164234]">
+                Memuat halaman...
+              </div>
+            </main>
+          }
+        >
+          {effectivePage === 'not-found' ? (
+            <NotFoundPage
+              path={pathname}
+              settings={siteSettings}
+              onBackHome={() => navigateToPage('home')}
+              onOpenAllNews={() => navigateToPage('all-news')}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'news-detail' && selectedArticle ? (
+            <NewsDetailPage
+              article={selectedArticle}
+              articles={newsArticles}
+              settings={siteSettings}
+              onOpenAllNews={() => navigateToPage('all-news')}
+              onSelectArticle={navigateToArticle}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'all-news' ? (
+            <AllNewsPage
+              articles={newsArticles}
+              categories={newsCategories.map((c) => c.name)}
+              settings={siteSettings}
+              onBackHome={() => navigateToPage('home')}
+              onSelectArticle={navigateToArticle}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'kerjasama' ? (
+            <KerjasamaPage
+              settings={siteSettings}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'tarif-layanan' ? (
+            <TarifLayananPage
+              settings={siteSettings}
+              tarifItems={tarifItems}
+              activeCategorySlug={route.tarifCategory}
+              onSelectCategory={(slug) => navigatePath(`/tarif-layanan/${slug}`)}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'magang' ? (
+            <MagangPage
+              settings={siteSettings}
+              galleryItems={magangGallery}
+              positions={magangPositions}
+              onOpenRegisterPage={() => navigateToPage('magang-register')}
+              onNavigateSection={navigateToSection}
+            />
+          ) : effectivePage === 'magang-register' ? (
+            <MagangRegisterPage
+              settings={siteSettings}
+              positions={magangPositions}
+              onBackToMagang={() => navigateToPage('magang')}
+              onNavigateSection={navigateToSection}
+            />
+          ) : isBuilderPage ? (
+            <HomePageRenderer
+              pageSlug={activeBuilderPageSlug}
+              blocks={getBuilderBlocksForPage(activeBuilderPageSlug)}
+              settings={siteSettings}
+              newsArticles={newsArticles}
+              newsCategories={newsCategories.map((c) => c.name)}
+              partnerLogos={partnerLogos}
+              magangGallery={magangGallery}
+              magangPositions={magangPositions}
+              onOpenAbout={() => navigateToPage('about')}
+              onNavigateTarget={handleNavigateTarget}
+              onViewAllNews={() => navigateToPage('all-news')}
+              onSelectArticle={navigateToArticle}
+            />
+          ) : null}
+        </Suspense>
+      )}
+      </SiteNavigationContext.Provider>
     </MotionConfig>
   );
 }

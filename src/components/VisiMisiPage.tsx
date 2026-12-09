@@ -80,7 +80,7 @@ export function VisiMisiPage({
           <section className="flex flex-col gap-6">
             <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs uppercase tracking-wider text-[#8F6D26] inline-flex items-center gap-1.5">
+                <span className="text-xs uppercase tracking-wider text-[#785819] inline-flex items-center gap-1.5">
                   <Icon icon="mdi:target" className="w-3.5 h-3.5" />
                   <span>Misi P2B</span>
                 </span>
@@ -108,7 +108,7 @@ export function VisiMisiPage({
                     sizeClassName="w-36 h-36 sm:w-40 sm:h-40"
                     opacityClassName="opacity-[0.15] group-hover:opacity-[0.25]"
                   />
-                  <span className="relative z-10 text-xs font-normal tracking-widest text-[#8F6D26] tabular-nums">
+                  <span className="relative z-10 text-xs font-normal tracking-widest text-[#785819] tabular-nums">
                     MISI {misi.number}
                   </span>
                   <ScrollWordTitle

@@ -288,7 +288,7 @@ export function HomePageRenderer({
                   />
                   <div className="relative z-10 flex flex-col gap-2 max-w-4xl">
                     {introCfg.eyebrow?.trim() && (
-                      <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+                      <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
                         {introCfg.eyebrow.trim()}
                       </span>
                     )}
@@ -392,7 +392,7 @@ export function HomePageRenderer({
                 <div className="w-full max-w-[1536px] flex flex-col gap-6">
                   <div className="px-3 md:px-6 flex flex-col gap-1.5">
                     {govCfg.eyebrow?.trim() && (
-                      <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                      <span className="text-xs uppercase tracking-wider text-[#785819]">
                         {govCfg.eyebrow.trim()}
                       </span>
                     )}
@@ -433,7 +433,7 @@ export function HomePageRenderer({
                             <div className="w-12 h-12 rounded-2xl bg-[#EAE3D2]/75 border border-[#C9A45A]/35 flex items-center justify-center text-[#164234] transition-transform duration-300 group-hover:scale-105">
                               <Icon icon={emblemIcon} className="w-6 h-6" />
                             </div>
-                            <span className="text-xs font-normal tracking-[0.18em] text-[#8F6D26]/80 tabular-nums pt-1">
+                            <span className="text-xs font-normal tracking-[0.18em] text-[#785819]/80 tabular-nums pt-1">
                               {item.number || String(idx + 1).padStart(2, '0')}
                             </span>
                           </div>
@@ -482,7 +482,7 @@ export function HomePageRenderer({
                                     className="w-4 h-4 transition-transform duration-300 group-hover/link:translate-x-0.5 group-hover/link:-translate-y-0.5"
                                   />
                                 </span>
-                                <span className="text-xs font-medium tracking-wide text-[#8F6D26] opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300">
+                                <span className="text-xs font-medium tracking-wide text-[#785819] opacity-0 -translate-x-1.5 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-300">
                                   {item.linkLabel.trim()}
                                 </span>
                               </a>
@@ -512,7 +512,7 @@ export function HomePageRenderer({
                   <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
                     <div className="flex flex-col gap-1.5">
                       {misiCfg.eyebrow?.trim() && (
-                        <span className="text-xs uppercase tracking-wider text-[#8F6D26] inline-flex items-center gap-1.5">
+                        <span className="text-xs uppercase tracking-wider text-[#785819] inline-flex items-center gap-1.5">
                           <Icon icon="mdi:target" className="w-3.5 h-3.5" />
                           <span>{misiCfg.eyebrow.trim()}</span>
                         </span>
@@ -546,7 +546,7 @@ export function HomePageRenderer({
                           sizeClassName="w-36 h-36 sm:w-40 sm:h-40"
                           opacityClassName="opacity-[0.15] group-hover:opacity-[0.25]"
                         />
-                        <span className="relative z-10 text-xs font-normal tracking-widest text-[#8F6D26] tabular-nums">
+                        <span className="relative z-10 text-xs font-normal tracking-widest text-[#785819] tabular-nums">
                           MISI {misi.number || String(idx + 1).padStart(2, '0')}
                         </span>
                         <ScrollWordTitle
@@ -606,7 +606,7 @@ export function HomePageRenderer({
                 <div className="w-full max-w-[1536px] flex flex-col gap-6">
                   <div className="px-3 md:px-6 flex flex-col gap-1.5">
                     {divCfg.eyebrow?.trim() && (
-                      <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                      <span className="text-xs uppercase tracking-wider text-[#785819]">
                         {divCfg.eyebrow.trim()}
                       </span>
                     )}
@@ -638,7 +638,7 @@ export function HomePageRenderer({
                               className="w-5 h-5 text-[#164234]"
                             />
                           </div>
-                          <span className="text-xs tracking-widest text-[#8F6D26] tabular-nums">
+                          <span className="text-xs tracking-widest text-[#785819] tabular-nums">
                             {div.code || `UNIT ${String(idx + 1).padStart(2, '0')}`}
                           </span>
                         </div>
@@ -740,7 +740,7 @@ export function HomePageRenderer({
                   <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
                     <div className="flex flex-col gap-1.5">
                       {mgCfg.eyebrow?.trim() && (
-                        <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                        <span className="text-xs uppercase tracking-wider text-[#785819]">
                           {mgCfg.eyebrow.trim()}
                         </span>
                       )}
@@ -801,7 +801,7 @@ export function HomePageRenderer({
                   <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
                     <div className="flex flex-col gap-1.5">
                       {mpCfg.eyebrow?.trim() && (
-                        <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                        <span className="text-xs uppercase tracking-wider text-[#785819]">
                           {mpCfg.eyebrow.trim()}
                         </span>
                       )}
@@ -835,7 +835,7 @@ export function HomePageRenderer({
                       >
                         <div className="flex flex-col gap-2">
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="uppercase tracking-wider text-[#8F6D26]">
+                            <span className="uppercase tracking-wider text-[#785819]">
                               {pos.division}
                             </span>
                             <span
@@ -895,7 +895,7 @@ export function HomePageRenderer({
                   >
                     <div className="flex flex-col gap-3">
                       {splitCfg.eyebrow?.trim() && (
-                        <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+                        <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
                           {splitCfg.eyebrow.trim()}
                         </span>
                       )}
@@ -982,7 +982,7 @@ export function HomePageRenderer({
                     <div className="px-3 md:px-6 flex flex-col md:flex-row md:items-end justify-between gap-4 md:gap-12">
                       <div className="flex flex-col gap-2">
                         {fcCfg.eyebrow?.trim() && (
-                          <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+                          <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
                             {fcCfg.eyebrow.trim()}
                           </span>
                         )}
@@ -1033,7 +1033,7 @@ export function HomePageRenderer({
 
                             <div className="flex flex-col gap-2">
                               {card.kicker?.trim() && (
-                                <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                                <span className="text-xs uppercase tracking-wider text-[#785819]">
                                   {card.kicker.trim()}
                                 </span>
                               )}
@@ -1072,7 +1072,7 @@ export function HomePageRenderer({
                                   e.preventDefault();
                                   onNavigateTarget(safeHref);
                                 }}
-                                className="inline-flex items-center gap-1.5 text-sm text-[#164234] hover:text-[#8F6D26] transition-colors"
+                                className="inline-flex items-center gap-1.5 text-sm text-[#164234] hover:text-[#785819] transition-colors"
                               >
                                 <span>{card.linkLabel.trim()}</span>
                                 <Icon
@@ -1167,7 +1167,7 @@ export function HomePageRenderer({
                   {(statsCfg.eyebrow?.trim() || statsCfg.heading?.trim()) && (
                     <div className="flex flex-col gap-1.5 border-b border-[#C9A45A]/20 pb-5">
                       {statsCfg.eyebrow?.trim() && (
-                        <span className="text-xs uppercase tracking-wider text-[#8F6D26]">
+                        <span className="text-xs uppercase tracking-wider text-[#785819]">
                           {statsCfg.eyebrow.trim()}
                         </span>
                       )}

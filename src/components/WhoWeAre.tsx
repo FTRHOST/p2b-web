@@ -129,7 +129,7 @@ export function WhoWeAre({
         {/* Intro Header & Tentang P2B */}
         <div className="px-3 md:px-6 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-start">
           <div className="lg:col-span-5 flex flex-col gap-2">
-            <span className="text-xs md:text-sm font-normal text-[#8F6D26] uppercase tracking-wider">
+            <span className="text-xs md:text-sm font-normal text-[#785819] uppercase tracking-wider">
               {resolvedEyebrow}
             </span>
             <ScrollWordTitle
@@ -144,7 +144,7 @@ export function WhoWeAre({
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.25 }}
             transition={{ duration: 0.7, ease: 'easeOut' }}
-            className="lg:col-span-7 flex flex-col gap-4 text-sm sm:text-base text-[#3E544B] leading-relaxed font-normal"
+            className="lg:col-span-7 flex flex-col gap-4 text-sm sm:text-base text-[#3E544B] leading-relaxed font-normal text-justify"
           >
             {resolvedP1 && <p>{resolvedP1}</p>}
             {resolvedP2 && <p>{resolvedP2}</p>}
@@ -233,7 +233,7 @@ export function WhoWeAre({
                       duration={0.55}
                       className="text-[14px] md:text-[17px] font-normal text-[#164234] whitespace-nowrap"
                     />
-                    <div className="flex items-center gap-0.5 text-[#8F6D26] group-hover:text-[#164234] transition-colors">
+                    <div className="flex items-center gap-0.5 text-[#785819] group-hover:text-[#164234] transition-colors">
                       <span className="text-[11px] md:text-[13px] font-normal whitespace-nowrap">
                         {card.linkLabel}
                       </span>
@@ -277,7 +277,7 @@ export function WhoWeAre({
                 <Icon icon="mdi:close" className="w-4 h-4 text-[#164234]" />
               </button>
 
-              <span className="text-xs font-normal text-[#8F6D26] uppercase tracking-wider">
+              <span className="text-xs font-normal text-[#785819] uppercase tracking-wider">
                 P2B UIN Salatiga
               </span>
               <h3 className="text-2xl md:text-3xl font-normal tracking-tight mt-1 mb-2">

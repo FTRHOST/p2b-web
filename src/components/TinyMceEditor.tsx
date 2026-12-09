@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import tinymce from 'tinymce/tinymce';
 import type { Editor as TinyMceInstance } from 'tinymce/tinymce';
+import { compressImageForUpload } from '../lib/imageCompression';
 
 import 'tinymce/models/dom';
 import 'tinymce/themes/silver';
@@ -58,8 +59,9 @@ export function TinyMceEditor({
     let cancelled = false;
 
     const uploadMediaFile = async (file: File): Promise<{ url: string; fileName: string }> => {
+      const compressed = await compressImageForUpload(file, 'content');
       const formData = new FormData();
-      formData.append('file', file);
+      formData.append('file', compressed.file);
 
       const headers: Record<string, string> = {};
       if (authTokenRef.current) {

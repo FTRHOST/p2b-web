@@ -158,11 +158,18 @@ export function TarifLayananPage({
                 <div className="flex flex-wrap items-center gap-2">
                   {activeItems.map((cat) => {
                     const active = cat.slug === activeCategory.slug;
+                    const categoryHref = `/tarif-layanan/${encodeURIComponent(cat.slug)}`;
                     return (
-                      <button
+                      <a
                         key={cat.id || cat.slug}
-                        type="button"
-                        onClick={() => onSelectCategory(cat.slug)}
+                        href={categoryHref}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                            return;
+                          }
+                          e.preventDefault();
+                          onSelectCategory(cat.slug);
+                        }}
                         className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap ${
                           active
                             ? 'bg-[#164234] text-[#F6F3EC]'
@@ -175,7 +182,7 @@ export function TarifLayananPage({
                           }`}
                         />
                         <span>{cat.navLabel}</span>
-                      </button>
+                      </a>
                     );
                   })}
                 </div>
