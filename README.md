@@ -10,8 +10,8 @@ Aplikasi web resmi dan sistem manajemen konten (_Content Management System_) unt
 
 ## Ringkasan Fitur Utama
 
-- **Website Publik**: Beranda dinamis, Profil Kelembagaan (_Tentang Kami_, _Visi & Misi_, _Struktur Organisasi_), Berita & Update (galeri foto & lampiran PDF), Kerjasama & Sewa Aset (sinkronisasi Google Sheets CSV + sorting), Tarif Layanan (kategori dinamis + PDF Viewer Google Drive & lokal), Program Magang & pendaftaran online, Peta Interaktif Leaflet, serta sinkronisasi real-time WebSocket.
-- **Panel CMS (`/silahkanmasuk` & `/cms`)**: Page Builder multi-halaman (Beranda & halaman Profil dengan 19 tipe blok & katalog preset), editor berita TinyMCE, Media Library terpusat (MariaDB), Logo Mitra, manajemen Google Sheets Kerjasama, CRUD kategori & PDF Tarif Layanan, manajemen Magang & kotak masuk pelamar, Pengaturan Situs/SEO, serta manajemen Pengguna & Peran (**Super Admin**, **Admin**, **Editor Berita**) berbasis **Better Auth**.
+- **Website Publik**: Beranda dinamis, Profil Kelembagaan (_Tentang Kami_, _Visi & Misi_, _Struktur Organisasi_), Berita & Update (galeri foto, lampiran PDF, & RSS feed `/rss.xml`), Kerjasama & Sewa Aset (sinkronisasi Google Sheets CSV + sorting), Tarif Layanan (kategori dinamis + PDF Viewer Google Drive & lokal), Program Magang & pendaftaran online, Peta Interaktif Leaflet (lazy-loaded), menu navigasi & footer dinamis, serta sinkronisasi real-time WebSocket.
+- **Panel CMS (`/silahkanmasuk` & `/cms`)**: Page Builder multi-halaman (Beranda & halaman Profil dengan 19 tipe blok & katalog preset), editor berita TinyMCE, Media Library terpusat (MariaDB + kompresi gambar otomatis), Manajemen Menu Header & Layanan, Logo Mitra, manajemen Google Sheets Kerjasama, CRUD kategori & PDF Tarif Layanan, manajemen Magang & kotak masuk pelamar, Pengaturan Situs/SEO/Branding/Tim Pengembang, Backup Database `.SQL`, Audit Log (Login, Aktivitas CMS, & Audit API 24 jam), serta manajemen Pengguna & Peran (**Super Admin**, **Admin**, **Editor Berita**) berbasis **Better Auth** dengan proteksi CSP & rate limiting.
 
 ---
 

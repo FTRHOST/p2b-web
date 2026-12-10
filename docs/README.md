@@ -11,35 +11,37 @@ Dokumen ini merupakan panduan teknis lengkap dan tutorial operasional untuk apli
 3. [Instalasi, Environment Variables & Deployment](#3-instalasi-environment-variables--deployment)
 4. [Skema Basis Data (MariaDB / MySQL)](#4-skema-basis-data-mariadb--mysql)
 5. [Fitur Website Publik (Frontend)](#5-fitur-website-publik-frontend)
-6. [Autentikasi Better Auth & Profil Peran (RBAC)](#6-autentikasi-better-auth--profil-peran-rbac)
+6. [Autentikasi Better Auth, RBAC & Hardening Keamanan](#6-autentikasi-better-auth-rbac--hardening-keamanan)
 7. [Panduan Lengkap Panel CMS (`/cms`)](#7-panduan-lengkap-panel-cms-cms)
 8. [Referensi API Endpoints & WebSocket](#8-referensi-api-endpoints--websocket)
 9. [Rencana Pengembangan Ke Depan (Roadmap)](#9-rencana-pengembangan-ke-depan-roadmap)
-10. [Indeks Gambar Tutorial](#10-indeks-gambar-tutorial)
 
 ---
 
 ## 1. Gambaran Umum & Arsitektur Teknis
 
-Aplikasi dibangun dengan arsitektur **Full-Stack Monolith (SPA + REST API + WebSocket)** yang berjalan pada satu server Node.js/Express di port `3000`.
+Aplikasi dibangun dengan arsitektur **Full-Stack Monolith (SPA + REST API + WebSocket)** yang berjalan pada satu server Node.js/Express di port `3000` (startup server bersifat non-blocking terhadap inisialisasi skema DB agar probe kesiapan container/Cloud Run merespons cepat).
 
 ### Stack Teknologi
 
-| Lapisan                | Teknologi                                                        | Peran Utama                                                 |
-| :--------------------- | :--------------------------------------------------------------- | :---------------------------------------------------------- |
-| **Frontend UI**        | React 19, TypeScript, Vite 8                                     | Antarmuka pengguna SPA & panel CMS                          |
-| **Styling & Animasi**  | Tailwind CSS v4, Motion (`motion/react`), GSAP (`ScrollTrigger`) | Desain responsif, parallax, animasi gulir                   |
-| **Ikon & Editor**      | `@iconify/react` (`mdi`), `lucide-react`, TinyMCE 8, DOMPurify   | Ikon UI & editor berita WYSIWYG ter-sanitasi                |
-| **Peta Interaktif**    | Leaflet (`leaflet`)                                              | Peta lokasi Gedung Auditorium & kampus                      |
-| **Backend Server**     | Express 4 (`server.ts`), `tsx`, Multer, WebSocket (`ws`)         | Proxy API, upload file, SSR metadata/SEO, real-time sync    |
-| **Autentikasi & RBAC** | **Better Auth v1.7** (`username`, `admin`, `bearer` plugins)     | Sesi `HttpOnly` cookie, Bearer token in-memory, peran akses |
-| **Database**           | MariaDB / MySQL (`mysql2/promise` pool)                          | Penyimpanan konten CMS, media blob, akun, lamaran magang    |
+| Lapisan                | Teknologi                                                                 | Peran Utama                                                       |
+| :--------------------- | :------------------------------------------------------------------------ | :---------------------------------------------------------------- |
+| **Frontend UI**        | React 19, TypeScript, Vite 8                                              | Antarmuka pengguna SPA (code-splitting `React.lazy`) & panel CMS  |
+| **Styling & Animasi**  | Tailwind CSS v4, Motion (`motion/react`), GSAP (`ScrollTrigger`)          | Desain responsif, parallax, animasi gulir                         |
+| **Ikon & Editor**      | `@iconify/react` (`mdi`), `lucide-react`, TinyMCE 8, DOMPurify            | Ikon UI & editor berita WYSIWYG ter-sanitasi                      |
+| **Optimasi Media**     | `browser-image-compression`                                               | Kompresi & konversi gambar otomatis di sisi klien sebelum unggah  |
+| **Peta Interaktif**    | Leaflet (`leaflet`)                                                       | Peta lokasi kampus (dimuat dinamis via `IntersectionObserver`)     |
+| **Backend Server**     | Express 4 (`server.ts`), `tsx`, Multer, WebSocket (`ws`)                  | REST API, upload file, SSR SEO, RSS/Sitemap, real-time sync       |
+| **Autentikasi & RBAC** | **Better Auth v1.7** (`username`, `admin`, `bearer` plugins)              | Sesi `HttpOnly` cookie, Bearer token in-memory, peran akses       |
+| **Keamanan & Audit**   | Custom CSP/Security Headers, In-Memory Rate Limiter, Magic-Byte Validator | Hardening HTTP, anti-brute-force, & log audit Login/Aktivitas/API |
+| **Database**           | MariaDB / MySQL (`mysql2/promise` pool)                                   | Penyimpanan konten CMS, media blob, navigasi, audit log, & magang |
 
-### Pola Sinkronisasi & Performa
+### Pola Sinkronisasi, Performa & Keamanan
 
-- **Server Bootstrap (`/api/public/bootstrap`)**: Mengambil seluruh konfigurasi publik (pengaturan situs, blok Page Builder, berita, kategori, logo mitra, galeri/posisi magang, daftar tarif layanan) dalam satu permintaan terstruktur, lengkap dengan fallback default bawaan apabila database sedang tidak tersedia.
-- **Sinkronisasi Real-Time (`useRealtimeSync`)**: Klien terhubung melalui **WebSocket (`/ws/realtime`)** dan cadangan _version polling_ (`/api/public/version` setiap 15 detik + saat tab aktif kembali). Setiap perubahan di CMS langsung memancarkan event `cms:committed` sehingga pengunjung melihat pembaruan tanpa muat ulang manual.
-- **Keamanan Sanitasi**: Seluruh HTML artikel dari TinyMCE disanitasi menggunakan **DOMPurify**, dan setiap URL tautan/media/PDF melewati validasi protokol aman (`http:`, `https:`, `/api/media/...`, atau path lokal valid).
+- **Server Bootstrap (`/api/public/bootstrap`)**: Mengambil seluruh konfigurasi publik (pengaturan situs, menu navigasi aktif `navItems`, blok Page Builder, berita, kategori, logo mitra, galeri/posisi magang, daftar tarif layanan) dalam satu permintaan terstruktur, lengkap dengan fallback default bawaan apabila database sedang tidak tersedia.
+- **Sinkronisasi Real-Time (`useRealtimeSync`)**: Klien terhubung melalui **WebSocket (`/ws/realtime`)** dan cadangan _version polling_ (`/api/public/version` setiap 15 detik + saat tab aktif kembali). Setiap perubahan di CMS (termasuk `cms_nav_items`) langsung memancarkan event `cms:committed` sehingga pengunjung melihat pembaruan tanpa muat ulang manual.
+- **Performa & Lazy Loading**: Halaman sekunder dan panel CMS dimuat bertahap menggunakan `React.lazy` + `<Suspense>`, `TinyMceEditor` dimuat hanya saat editor dibuka, dan peta Leaflet dimuat secara asinkron saat mendekati viewport (`IntersectionObserver` dengan `rootMargin: 400px`). Gambar media dikompresi otomatis di browser sebelum diunggah, dan endpoint `/api/media/:id` mendukung `ETag` (`304 Not Modified`).
+- **Keamanan Sanitasi & HTTP**: Seluruh HTML artikel dari TinyMCE disanitasi menggunakan **DOMPurify**, setiap URL tautan/media/PDF/navigasi melewati validasi protokol aman, seluruh berkas unggahan diverifikasi _magic bytes_-nya, serta header keamanan global (CSP, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, HSTS di produksi HTTPS) diterapkan seragam di Express dan Vite.
 
 ---
 
@@ -47,8 +49,9 @@ Aplikasi dibangun dengan arsitektur **Full-Stack Monolith (SPA + REST API + WebS
 
 ```text
 .
-├── server.ts                       # Entry point Express, Vite middleware, REST API, WebSocket, & auto-migrasi DB
-├── index.html                      # Entry HTML + meta default
+├── server.ts                       # Entry point Express, Vite middleware, REST API, WebSocket, SEO SSR, RSS, & auto-migrasi DB
+├── vite.config.ts                  # Konfigurasi Vite build & header keamanan dev/preview
+├── index.html                      # Entry HTML, preconnect font/domain, RSS alternate link, & meta default
 ├── metadata.json                   # Identitas & kapabilitas aplikasi
 ├── package.json                    # Script (dev, build, start, lint) & dependensi
 ├── .env.example                    # Template variabel lingkungan
@@ -58,34 +61,46 @@ Aplikasi dibangun dengan arsitektur **Full-Stack Monolith (SPA + REST API + WebS
 │   ├── README.md                   # Dokumentasi teknis & panduan pengguna ini
 │   └── images/                     # Folder tempat menyimpan screenshot tutorial dokumentasi
 └── src/
-    ├── App.tsx                     # Router SPA publik, rute tersembunyi /silahkanmasuk & /cms, SEO per halaman
-    ├── auth.ts                     # Konfigurasi server Better Auth, migrasi tabel, & aktivasi Super Admin awal
+    ├── App.tsx                     # Router SPA publik (React.lazy), rute /silahkanmasuk & /cms, SEO & favicon dinamis
+    ├── auth.ts                     # Konfigurasi server Better Auth, migrasi tabel, hook audit login/user, & aktivasi Super Admin
+    ├── index.css                   # Tailwind CSS v4, @font-face (font-display: swap), & token tema global
+    ├── context/
+    │   └── SiteNavigationContext.tsx # Context sinkronisasi menu navigasi & tarif antara Navbar, Footer, dan App
     ├── db/
     │   └── pool.ts                 # Pool koneksi MariaDB/MySQL (mysql2/promise)
     ├── lib/
     │   ├── authRoles.ts            # Definisi Access Control (cmsAc) & 3 peran: super_admin, admin, editor_berita
     │   ├── authClient.ts           # Client Better Auth React + Bearer token di memori JS (tanpa localStorage)
+    │   ├── securityHeaders.ts      # Pembangun Content-Security-Policy (CSP) & HTTP security headers terpusat
+    │   ├── loginAudit.ts           # Pencatatan & kueri log percobaan login (cms_login_logs) + deteksi IP mencurigakan
+    │   ├── activityAudit.ts        # Pencatatan & kueri log aktivitas CRUD/admin CMS (cms_activity_logs)
+    │   ├── apiRequestAudit.ts      # Pencatatan & analitik request API (cms_api_request_logs) + deteksi anomali & ekspor CSV
+    │   ├── imageCompression.ts     # Kompresi gambar otomatis sisi klien (browser-image-compression) per profil upload
     │   └── gsap.ts                 # Registrasi plugin GSAP & ScrollTrigger
     ├── hooks/
     │   └── useRealtimeSync.ts      # Hook sinkronisasi WebSocket + polling versi data publik
     ├── types/
-    │   └── cms.ts                  # Definisi tipe TypeScript seluruh entitas CMS & domain publik
+    │   └── cms.ts                  # Definisi tipe TypeScript seluruh entitas CMS, audit log, backup SQL, & domain publik
     ├── utils/
-    │   └── seo.ts                  # Helper dinamis title, meta description, OpenGraph, canonical, & JSON-LD
+    │   └── seo.ts                  # Helper dinamis title, meta, OpenGraph, canonical, favicon, GSC verification, & JSON-LD
     ├── data/
-    │   ├── defaultNav.ts           # Struktur menu navigasi default
+    │   ├── defaultNav.ts           # Struktur menu navigasi default (Profil, Kerjasama, Tarif, Layanan Saga Water, Magang)
+    │   ├── defaultDevelopers.ts    # Data default & parser JSON daftar Tim Pengembang pada modal Footer
     │   ├── homeBuilderDefaults.ts  # Katalog 19 blok Page Builder & susunan bawaan Beranda + 3 halaman Profil
     │   ├── kerjasamaDefaults.ts    # Konfigurasi default Google Sheets CSV & fungsi parser tanggal/sorting
     │   ├── magangDefaults.ts       # Data default galeri, posisi magang, fakultas, & benefit
     │   ├── news.ts                 # Data awal berita & kategori berita
     │   └── tarifDefaults.ts        # Kategori tarif layanan default & resolver PDF/Google Drive
     └── components/
-        ├── Navbar.tsx              # Header mengambang responsif, dropdown dinamis, & modal Kontak/Layanan
-        ├── Footer.tsx              # Footer utama dengan tautan cepat & identitas P2B
+        ├── Navbar.tsx              # Header mengambang responsif, dropdown dinamis (cms_nav_items), & tautan semantik
+        ├── Footer.tsx              # Footer utama dinamis, marquee, modal kontak, & modal Tim Pengembang
         ├── Hero.tsx                # Hero layar penuh Beranda dengan GSAP parallax & pojok faux-cutout
         ├── PageHero.tsx            # Hero halaman sekunder (Profil, Kerjasama, Tarif, Magang, Berita)
         ├── HomePageRenderer.tsx    # Mesin render Page Builder untuk Beranda & halaman Profil
         ├── HomePageBuilderPanel.tsx# Antarmuka visual Page Builder di dalam CMS
+        ├── AboutPage.tsx           # Halaman Profil Tentang Kami
+        ├── VisiMisiPage.tsx        # Halaman Profil Visi & Misi
+        ├── StrukturOrganisasiPage.tsx # Halaman Profil Struktur Organisasi & SK Rektor
         ├── WhoWeAre.tsx            # Seksi Tentang P2B & Kartu Fokus interaktif
         ├── VisiCard.tsx            # Kartu Visi Kelembagaan bernuansa zamrud
         ├── OrgChartSection.tsx     # Bagan Struktur Organisasi & penampil/unduh SK Rektor
@@ -93,16 +108,18 @@ Aplikasi dibangun dengan arsitektur **Full-Stack Monolith (SPA + REST API + WebS
         ├── AllNewsPage.tsx         # Halaman arsip semua berita + pencarian & filter kategori
         ├── NewsDetailPage.tsx      # Halaman baca berita lengkap + galeri foto + lampiran PDF
         ├── EditorialNewsCard.tsx   # Kartu artikel berita editorial
-        ├── LocationSection.tsx     # Peta interaktif Leaflet & kartu alamat kantor P2B
+        ├── LocationSection.tsx     # Peta interaktif Leaflet (lazy via IntersectionObserver) & kartu alamat kantor P2B
         ├── LogoMarqueeSection.tsx  # Marquee berjalan logo mitra & unit usaha
         ├── KerjasamaPage.tsx       # Halaman tabel Kerjasama & Sewa Aset terintegrasi Google Sheets CSV
         ├── TarifLayananPage.tsx    # Halaman Tarif Layanan dinamis dengan PDF Viewer (Drive & lokal)
         ├── MagangPage.tsx          # Halaman informasi program Magang, galeri, & lowongan posisi
         ├── MagangRegisterPage.tsx  # Formulir pendaftaran magang + upload CV & Portofolio PDF
         ├── CmsLoginPage.tsx        # Halaman login (/silahkanmasuk) & aktivasi Super Admin pertama
-        ├── CmsDashboard.tsx        # Panel utama CMS (semua modul manajemen konten)
+        ├── CmsDashboard.tsx        # Panel utama CMS (konten, pengaturan, backup SQL, log aktivitas, & log login)
+        ├── CmsHeaderNavPanel.tsx   # Panel manajemen Menu Header, Layanan, & tombol CTA Navbar
+        ├── CmsApiAuditPanel.tsx    # Panel Audit API, grafik tren 24 jam WIB, top endpoint, & deteksi IP mencurigakan
         ├── CmsUsersPanel.tsx       # Manajemen pengguna, peran, ban/unban, & reset password (Super Admin)
-        ├── TinyMceEditor.tsx       # Integrasi WYSIWYG editor untuk isi berita
+        ├── TinyMceEditor.tsx       # Integrasi WYSIWYG editor untuk isi berita (lazy-loaded + kompresi gambar)
         ├── BottomRightCorner.tsx   # Komponen tombol pojok kanan-bawah khas Hero
         ├── CardCornerPattern.tsx   # Ornamen pola sudut SVG pada kartu
         ├── ScrollWordTitle.tsx     # Animasi kemunculan judul per kata
@@ -182,7 +199,14 @@ Saat startup, `server.ts` dan `src/auth.ts` menjalankan inisialisasi skema secar
 9. **`cms_magang_positions`**: Daftar formasi magang (`title`, `division`, `description`, `image_url`, `tasks_json`, `is_available`, `is_active`, `sort_order`).
 10. **`cms_magang_applications`**: Data pendaftar magang beserta status seleksi (`baru`, `ditinjau`, `diterima`, `ditolak`) dan referensi file CV/portofolio.
 11. **`cms_magang_applicant_files`**: Penyimpanan biner (`LONGBLOB`) dokumen PDF CV dan Portofolio pelamar magang.
-12. **`cms_site_settings`**: Key-value store pengaturan global (Hero halaman Kerjasama, Hero Tarif, sumber CSV Google Sheets, kontak telepon/WA/email, koordinat lokasi).
+12. **`cms_site_settings`**: Key-value store pengaturan global (branding logo & favicon, OpenGraph & Google Site Verification, gambar hero halaman khusus, hero Kerjasama/Tarif, sumber CSV Google Sheets, kontak telepon/WA/email, koordinat & link Google Maps, teks visi & footer, JSON daftar Tim Pengembang hingga 32.000 karakter, serta CTA header).
+13. **`cms_nav_items`**: Struktur menu header, submenu dropdown, item Layanan, dan rute/aksi navigasi dinamis (`parent_id`, `label`, `subtitle`, `action_type`, `target`, `description`, `open_new_tab`, `sort_order`, `is_active`).
+
+### C. Tabel Keamanan & Audit Logging
+
+1. **`cms_login_logs`**: Mencatat seluruh percobaan login (`identifier`, `user_id`, `status` `success`/`failed`, `auth_method` termasuk `first_run_setup` & `rate_limit`, `reason`, `ip_address`, `user_agent`, `created_at`).
+2. **`cms_activity_logs`**: Mencatat riwayat aktivitas operasional & admin CMS (`user_id`, `username`, `role`, `action_type`, `description`, `ip_address`, `user_agent`, `created_at`).
+3. **`cms_api_request_logs`**: Mencatat lalu lintas permintaan `/api/*` (`method`, `path`, `query_string` tersanitasi, `status_code`, `outcome`, `duration_ms`, `ip_address`, `user_agent`, `user_id`, `username`, `is_suspicious`, `suspicion_reason`, `created_at`).
 
 ---
 
@@ -201,13 +225,15 @@ Saat startup, `server.ts` dan `src/auth.ts` menjalankan inisialisasi skema secar
 
 ---
 
-### 5.2 Navigasi Header, Layanan & Kontak (`Navbar.tsx`)
+### 5.2 Navigasi Header Dinamis, Layanan, Kontak & Footer (`Navbar.tsx` & `Footer.tsx`)
 
-- **Perilaku Cerdas**: Header mengambang (_floating glassmorphism_) yang bersembunyi otomatis saat halaman digulir ke bawah dan muncul kembali ketika pengguna menggulir ke atas.
+- **Perilaku Cerdas & Tautan Semantik**: Header mengambang (_floating glassmorphism_) yang bersembunyi otomatis saat halaman digulir ke bawah dan muncul kembali saat digulir ke atas. Item navigasi dirender sebagai tautan `<a href>` semantik (mendukung _middle-click_ / _open in new tab_) dan disinkronkan lewat `SiteNavigationContext`.
+- **Menu Dinamis (`cms_nav_items`)**: Seluruh menu utama, dropdown submenu, dan tombol CTA pojok kanan atas kini dikelola langsung dari tab **Menu Header** di CMS.
 - **Menu Profil**: Dropdown menuju `/tentang-kami`, `/visi-misi`, dan `/struktur-organisasi`.
 - **Menu Tarif Layanan**: Dropdown **otomatis mengikuti daftar aktif** dari database `cms_tarif_items` (tidak lagi terbatas statis).
-- **Menu Layanan**: Menampilkan dropdown layanan komersial (**Air Mineral**, **Pelayanan Sewa Aset**, **Klinik UIN SAGA**, **Kantin**, **Tiket**) yang membuka modal informasi layanan. _(Opsi Gedung Auditorium telah dihapus dari daftar ini sesuai penyesuaian operasional)._
-- **Tombol Kontak**: Membuka modal informasi kontak resmi (Telepon, WhatsApp langsung `wa.me`, Email `p2b@uinsalatiga.ac.id`, dan Alamat lengkap).
+- **Menu Layanan**: Secara bawaan menampilkan dropdown layanan komersial yang langsung mengarahkan ke halaman/rute masing-masing (`actionType: 'page'`): **Saga Water** (`/berita/produk-air-mineral`), **Pelayanan Sewa Aset** (`/kerjasama`), **Klinik UIN SAGA** (`/tarif-layanan/klinik-mitra-insani`), **Kantin** (`/berita/revitalisasi-kantin-sehat`), dan **Tiket** (`/tarif-layanan/penunjang-akademik`).
+- **Tombol Kontak**: Membuka modal informasi kontak resmi (Telepon, WhatsApp langsung `wa.me`, Email `p2b@uinsalatiga.ac.id`, dan Alamat lengkap) atau rute kustom sesuai pengaturan CTA header.
+- **Footer Dinamis & Modal Tim Pengembang (`Footer.tsx`)**: Kolom tautan pada footer otomatis mengikuti struktur menu `cms_nav_items` dan `cms_tarif_items`, teks marquee footer dapat disesuaikan dari CMS (`footer_marquee_text`), dan tombol bawah footer membuka modal **Tim Pengembang** dinamis (`footer_developers_json` via `defaultDevelopers.ts`).
 
 ---
 
@@ -292,14 +318,14 @@ Ketiga halaman profil dapat disusun ulang, ditambah elemen baru, atau diedit per
 
 ---
 
-## 6. Autentikasi Better Auth & Profil Peran (RBAC)
+## 6. Autentikasi Better Auth, RBAC & Hardening Keamanan
 
 Sistem autentikasi CMS menggunakan **Better Auth** (`/src/auth.ts`, `/src/lib/authRoles.ts`, `/src/lib/authClient.ts`) yang diproteksi di rute tersembunyi `/silahkanmasuk`.
 
 ### 6.1 Alur Aktivasi & Masuk
 
 1. **Aktivasi Pertama Kali**: Apabila tabel `user` di database masih kosong dan `CMS_ADMIN_PASSWORD` tidak ditetapkan di `.env`, halaman `/silahkanmasuk` otomatis menampilkan formulir **Buat Akun Super Admin** pertama (`POST /api/auth-setup/claim`). Setelah satu akun terdaftar, endpoint aktivasi ini otomatis terkunci (`409 Conflict`).
-2. **Login Standar**: Pengguna dapat masuk memakai **Username** atau **Email** beserta password. Token sesi dikirim melalui `HttpOnly` cookie sekaligus `Bearer` token di memori JavaScript untuk kompatibilitas lingkungan proxy/iframe.
+2. **Login Standar & Audit Hook**: Pengguna dapat masuk memakai **Username** atau **Email** beserta password. Token sesi dikirim melalui `HttpOnly` cookie sekaligus `Bearer` token di memori JavaScript untuk kompatibilitas lingkungan proxy/iframe. Hook Better Auth (`hooks.after`) otomatis mencatat percobaan login sukses/gagal ke `cms_login_logs` dan aksi manajemen pengguna ke `cms_activity_logs`.
 
 ![Halaman Login Pengelola CMS](./images/07-login-cms.png)
 
@@ -309,7 +335,7 @@ Sistem autentikasi CMS menggunakan **Better Auth** (`/src/auth.ts`, `/src/lib/au
 
 | Fitur / Modul CMS                                        | Super Admin (`super_admin`) | Admin (`admin`) | Editor Berita (`editor_berita`) |
 | :------------------------------------------------------- | :-------------------------: | :-------------: | :-----------------------------: |
-| **Ringkasan & Status Database**                          |             Ya              |       Ya        |      Ya (Ringkasan berita)      |
+| **Ringkasan, Status DB & Grafik API 24 Jam**             |             Ya              |       Ya        |      Ya (Ringkasan berita)      |
 | **Page Builder (Beranda & Profil)**                      |             Ya              |       Ya        |              Tidak              |
 | **Kelola Berita & Kategori Berita**                      |             Ya              |       Ya        |               Ya                |
 | **Unggah Foto/PDF di Editor Berita**                     |             Ya              |       Ya        |               Ya                |
@@ -318,9 +344,25 @@ Sistem autentikasi CMS menggunakan **Better Auth** (`/src/auth.ts`, `/src/lib/au
 | **Kerjasama (Google Sheets CSV & Hero)**                 |             Ya              |       Ya        |              Tidak              |
 | **Tarif Layanan (CRUD Kategori & PDF)**                  |             Ya              |       Ya        |              Tidak              |
 | **Magang P2B (Galeri, Posisi & Pendaftar)**              |             Ya              |       Ya        |              Tidak              |
-| **Pengaturan Situs & Kontak**                            |             Ya              |       Ya        |              Tidak              |
+| **Menu Header Dinamis (`navigation`)**                   |             Ya              |       Ya        |              Tidak              |
+| **Pengaturan Situs, SEO & Kontak (`settings`)**          |             Ya              |       Ya        |              Tidak              |
+| **Backup Database `.SQL` (Konten & Media)**              |             Ya              |       Ya        |              Tidak              |
+| **Backup Database `.SQL` (Sertakan Tabel Auth)**         |     **Ya (Eksklusif)**      |      Tidak      |              Tidak              |
+| **Log Aktivitas, Audit API & Log Login**                 |             Ya              |       Ya        |              Tidak              |
 | **Manajemen Pengguna, Peran & Reset Password**           |     **Ya (Eksklusif)**      |      Tidak      |              Tidak              |
 | **Ubah Password Akun Sendiri**                           |             Ya              |       Ya        |               Ya                |
+
+### 6.3 Hardening Keamanan HTTP, Rate Limiting & Validasi Berkas
+
+- **Security Headers Terpusat (`src/lib/securityHeaders.ts`)**: Diterapkan pada Express (`server.ts`) dan Vite (`vite.config.ts`) meliputi `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, `Permissions-Policy`, dan `Strict-Transport-Security` di mode produksi HTTPS, serta penonaktifan header `x-powered-by`.
+- **Rate Limiting In-Memory (`server.ts`)**:
+  - `authRateLimiter` (`15` permintaan / `15 menit`): melindungi `/api/auth/sign-in`, `/api/auth/sign-in/*`, `/api/auth/change-password`, `/api/auth-setup/claim`, dan `PUT /api/cms/password`.
+  - `cmsUploadRateLimiter` (`60` permintaan / `15 menit`): melindungi `POST /api/cms/upload`.
+  - `magangApplyRateLimiter` (`10` permintaan / `15 menit`): melindungi `POST /api/public/magang/apply`.
+  - `kerjasamaProxyRateLimiter` (`60` permintaan / `1 menit`): melindungi `GET /api/public/kerjasama` dan `POST /api/cms/kerjasama/preview`.
+- **Validasi Upload & Proteksi Lintas-Origin**:
+  - Verifikasi _magic bytes_ (`validateUploadedFileContent`) untuk JPEG, PNG, GIF, WebP, PDF, DOC, DOCX, ICO, serta sanitasi ketat SVG (menolak `<script>`, `<foreignObject>`, dan event handler inline) + sandbox CSP khusus saat penyajian `image/svg+xml`.
+  - Pengecekan `Origin` same-origin untuk request mutasi `/api/cms/*` berbasis cookie, sanitasi `Content-Disposition` filename, validasi hop redirect manual (maks 3 hop) pada proxy CSV Kerjasama, dan fallback JSON `404` untuk path `/api/*` yang tidak dikenal.
 
 ---
 
@@ -330,7 +372,7 @@ Setelah berhasil masuk, pengguna diarahkan ke `/cms`. Tab yang tampil pada sideb
 
 ### 7.1 Tab Ringkasan (`overview`)
 
-Menampilkan jumlah total berita, berita terbit, status koneksi MariaDB (host, port, nama database, versi), serta pintasan menuju modul kerja yang diizinkan.
+Menampilkan jumlah total berita, berita terbit, status koneksi MariaDB (host, port, nama database, versi), pintasan menuju modul kerja yang diizinkan, tombol cepat **Backup Data `.SQL`**, serta ringkasan trafik API 24 jam, daftar IP mencurigakan, dan grafik tren per jam WIB (`ApiTrendAndTopEndpoints`) bagi pengguna dengan izin audit.
 
 ---
 
@@ -417,7 +459,8 @@ Berikut panduan operasional lengkap untuk menambahkan artikel berita baru melalu
 
 ### 7.4 Tab Media Library (`media`)
 
-- Mengunggah gambar (`JPG`, `PNG`, `WEBP`, `GIF`) dan dokumen `PDF` langsung ke MariaDB (`LONGBLOB`) sehingga tersedia permanen lewat `/api/media/:id/:filename`.
+- Mengunggah gambar (`JPG`, `PNG`, `WEBP`, `GIF`, `SVG`, `ICO`) dan dokumen `PDF` langsung ke MariaDB (`LONGBLOB`) sehingga tersedia permanen lewat `/api/media/:id/:filename` (mendukung `ETag` / `304 Not Modified`).
+- **Kompresi Gambar Otomatis (`src/lib/imageCompression.ts`)**: Sebelum diunggah ke server, gambar raster dikompresi otomatis di browser menggunakan `browser-image-compression` sesuai profilnya (`og` dan `hero`/`cover` dibatasi ketat `<= 200 KB`, `favicon`, `logo`, dan `content`, serta konversi PNG besar ke WebP), sementara SVG/GIF/ICO tetap dipertahankan utuh.
 - Filter berdasarkan tipe (`Semua`, `Gambar`, `PDF`), pencarian nama/alt text, salin tautan URL satu klik, edit metadata atau ganti file biner tanpa mengubah URL ID, serta **Export/Import Bundle Media JSON**.
 
 ![Tampilan Media Library CMS](./images/10-cms-media-library.png)
@@ -472,13 +515,28 @@ Terdiri dari 4 sub-bagian utama:
 
 ---
 
-### 7.9 Tab Pengaturan Situs (`settings`)
+### 7.9 Tab Menu Header (`navigation`)
 
-Mengatur teks global Beranda (judul hero, subjudul, gambar hero, judul/paragraf tentang P2B) serta detail kontak resmi (`contact_phone`, `contact_whatsapp`, `contact_email`, `location_address`) yang dipakai oleh Navbar modal kontak, LocationSection, Footer, dan JSON-LD SEO.
+Dikelola melalui `CmsHeaderNavPanel.tsx` (izin `settings`):
+
+- **List Layanan & Route Link**: Tambah, edit, atur urutan, aktif/nonaktifkan, atau hapus item layanan (`Saga Water`, `Pelayanan Sewa Aset`, `Klinik UIN SAGA`, `Kantin`, `Tiket`) dengan preset rute cepat (`ROUTE_PRESETS`).
+- **Menu Utama & Submenu**: Mengatur menu tingkat atas dan submenu dropdown (`page`, `url`, `dropdown`, `modal_contact`, `openNewTab`), sekaligus otomatis tersinkronisasi ke `Navbar` dan `Footer`.
+- **Tombol CTA Navbar**: Mengatur label (`header_cta_label`), jenis aksi (`header_cta_action`: `modal_contact` / `url`), dan target tautan (`header_cta_target`).
+- **Reset Menu Default**: Mengembalikan struktur navigasi ke bawaan `defaultNavItems`.
 
 ---
 
-### 7.10 Tab Pengguna & Peran (`users`) — Khusus Super Admin
+### 7.10 Tab Pengaturan Situs & Backup SQL (`settings`)
+
+- **Identitas Visual & Branding**: Unggah atau pilih dari Media Library untuk `header_logo_url` dan `site_favicon_url` (dengan strip akses cepat & kompresi otomatis).
+- **Hero Beranda & Halaman Khusus**: Mengatur teks dan gambar `hero_image_url`, serta sampul halaman khusus `page_berita_image` (`/semua-berita`), `page_404_image` (halaman 404), dan `page_login_image` (`/silahkanmasuk`).
+- **SEO, OpenGraph & Google Search Console**: Mengatur `site_og_image_url` (kompresi ketat `<= 200 KB`), `google_site_verification`, serta tautan cepat ke `/sitemap.xml` dan `/robots.txt`.
+- **Kontak, Lokasi, Visi & Footer**: Mengatur `contact_phone`, `contact_whatsapp`, `contact_email`, `location_address`, `location_maps_url`, `page_visimisi_visi_text`, teks footer (`footer_description`, `footer_copyright`, `footer_social_url`, `footer_tiktok_url`, `footer_marquee_text`), serta editor **Tim Pengembang** dinamis (`footer_developers_label`, `footer_developers_subtitle`, `footer_developers_json`).
+- **Backup Database `.SQL`**: Melihat rincian ukuran & baris seluruh tabel MariaDB (`/api/cms/backup/sql/info`) dan mengunduh dump `.sql` lengkap (`/api/cms/backup/sql`) dengan opsi `includeMedia` (menyertakan `LONGBLOB` media & berkas pelamar) serta `includeAuth` (eksklusif `super_admin`).
+
+---
+
+### 7.11 Tab Pengguna & Peran (`users`) — Khusus Super Admin
 
 Menggunakan **Better Auth Admin API**:
 
@@ -492,66 +550,91 @@ Menggunakan **Better Auth Admin API**:
 
 ---
 
-### 7.11 Tab Keamanan Akun (`security`)
+### 7.12 Tab Keamanan Akun & Log Login (`security`)
 
-Memungkinkan setiap pengguna yang sedang login (`Super Admin`, `Admin`, maupun `Editor Berita`) mengganti password akunnya sendiri dengan memasukkan password saat ini dan password baru melalui `authClient.changePassword`.
+- **Ganti Password Akun Sendiri**: Tersedia untuk seluruh peran melalui `authClient.changePassword`.
+- **Log Percobaan Login (`cms_login_logs`)**: Khusus pemilik izin `users` / `settings`, menampilkan ringkasan 24 jam (`totalAttempts24h`, `success24h`, `failed24h`, `rateLimited24h`), peringatan IP mencurigakan (`>= 3` gagal dalam 24 jam), filter status & pencarian, ekspor **CSV / JSON**, serta pembersihan log (`all`, `failed_only`, `older_than_7d`, `older_than_30d`).
+
+---
+
+### 7.13 Tab Log Aktivitas (`activity`)
+
+Menampilkan riwayat audit seluruh tindakan penting di CMS (`cms_activity_logs`) dengan ringkasan 24 jam, filter berdasarkan berbagai jenis aksi (`LOGIN`, `LOGIN_FAILED`, `MANAGE_USERS`, `CREATE_NEWS`, `UPDATE_NEWS`, `DELETE_NEWS`, `UPLOAD_MEDIA`, `UPDATE_MEDIA`, `DELETE_MEDIA`, `EXPORT_MEDIA`, `UPDATE_HOMEBUILDER`, `UPDATE_LOGOS`, `UPDATE_TARIF`, `UPDATE_MAGANG`, `UPDATE_SETTINGS`, `UPDATE_NAV`, `BACKUP_SQL`, `CHANGE_PASSWORD`, `EXPORT_LOGS`, `CLEAR_LOGIN_LOGS`, `CLEAR_ACTIVITY_LOGS`, `CLEAR_API_LOGS`), pencarian kata kunci, ekspor **CSV / JSON**, dan pembersihan log.
+
+---
+
+### 7.14 Tab Audit API (`api_logs`)
+
+Dikelola melalui `CmsApiAuditPanel.tsx`:
+
+- **KPI & Grafik 24 Jam WIB**: Menampilkan total request 24 jam, tren vs 24 jam sebelumnya, rata-rata latensi (`avgDurationMs24h`), rasio sukses/gagal (`2xx`, `4xx`, `5xx`, `401/403`, `429`), grafik batang bertumpuk per jam (`hourlyTrend24h`), dan daftar endpoint teratas (`24h` / `7d`).
+- **Deteksi Anomali & IP Mencurigakan**: Menandai otomatis pola *path traversal* (`../`, `.env`, `wp-login`), payload SQLi/XSS di URL, *scanner User-Agent* (`sqlmap`, `nikto`, `nmap`, dll.), error `401/403`, `429`, `5xx`, serta request non-`GET` `404`.
+- **Ekspor & Pembersihan**: Mendukung filter mendalam, ekspor **CSV** (anti-formula injection) / **JSON**, serta penghapusan log (`all`, `older_than_7d`, `older_than_30d`, `failed_only`).
 
 ---
 
 ## 8. Referensi API Endpoints & WebSocket
 
-### Publik & SEO
+### Publik, Feed & SEO
 
-- `GET /api/public/version` — Versi perubahan konten terbaru untuk sinkronisasi klien.
-- `GET /api/public/bootstrap` — Seluruh data publik awal (pengaturan, Page Builder, berita, kategori, logo, magang, tarif).
-- `GET /api/public/kerjasama` — Proxy & parser CSV Google Sheets kerjasama (support header multi-baris).
-- `POST /api/public/magang/apply` — Pengiriman pendaftaran magang (`multipart/form-data`: `resume`, `portfolio`).
-- `GET /api/media/:id` & `GET /api/media/:id/:filename` — Penyajian gambar/PDF publik dari MariaDB.
-- `GET /robots.txt` & `GET /sitemap.xml` — Konfigurasi crawler & sitemap dinamis.
+- `GET /api/public/version` — Versi perubahan konten terbaru (termasuk `cms_nav_items`) untuk sinkronisasi klien.
+- `GET /api/public/bootstrap` — Seluruh data publik awal (pengaturan, `navItems`, Page Builder, berita, kategori, logo, magang, tarif).
+- `GET /api/public/kerjasama` — Proxy & parser CSV Google Sheets kerjasama (rate-limited, validasi redirect manual, support header multi-baris).
+- `POST /api/public/magang/apply` — Pengiriman pendaftaran magang (`multipart/form-data`: `resumeFile`, `portfolioFile`; rate-limited + validasi *magic bytes*).
+- `GET /api/media/:id` & `GET /api/media/:id/:filename` — Penyajian gambar/PDF publik dari MariaDB dengan `ETag` (`304 Not Modified`) & sandbox CSP untuk SVG.
+- `GET /rss.xml` — Feed RSS 2.0 untuk hingga 50 berita terbit terbaru.
+- `GET /robots.txt` & `GET /sitemap.xml` — Konfigurasi crawler & sitemap dinamis (dengan `xmlns:image`, tarif aktif, & `/magang/daftar`).
 - `WS /ws/realtime` — Saluran broadcast event `cms:committed`.
+- `* /api/*` (fallback) — Mengembalikan JSON `404` terstruktur (tidak jatuh ke `index.html`).
 
 ### Autentikasi & Setup (Better Auth)
 
-- `ALL /api/auth/*` — Handler resmi Better Auth (`sign-in/username`, `sign-in/email`, `sign-out`, `get-session`, `change-password`, `admin/*`).
+- `ALL /api/auth/*` — Handler resmi Better Auth (`sign-in/username`, `sign-in/email`, `sign-out`, `get-session`, `change-password`, `admin/*`), dilindungi `authRateLimiter` dan penerusan IP via `x-p2b-client-ip`.
 - `GET /api/auth-setup/status` — Mengecek apakah sistem membutuhkan pembuatan Super Admin perdana (`needsSetup`).
-- `POST /api/auth-setup/claim` — Pendaftaran atomik akun Super Admin pertama saat database user masih kosong.
+- `POST /api/auth-setup/claim` — Pendaftaran atomik akun Super Admin pertama saat database user masih kosong (rate-limited + tercatat di audit login).
 
-### CMS Terproteksi (Memerlukan Sesi + Izin Peran)
+### CMS Terproteksi (Memerlukan Sesi + Izin Peran + Same-Origin Check)
 
 - `GET /api/cms/me` — Profil pengguna aktif beserta daftar izin (`permissions`).
-- `PUT /api/cms/password` — Ganti password pengguna saat ini.
+- `PUT /api/cms/password` — Ganti password pengguna saat ini (dilindungi `authRateLimiter`).
 - `GET /api/cms/overview` — Statistik ringkas & metadata koneksi DB (`overview`).
 - `GET|POST|PUT|DELETE /api/cms/news*` & `/api/cms/categories*` — CRUD berita, bulk-delete, export/import, dan kategori (`news`).
-- `POST /api/cms/upload` — Unggah gambar/PDF dari editor (`news` atau `media_write`).
+- `POST /api/cms/upload` — Unggah gambar/PDF dari editor (`news` atau `media_write`, dilindungi `cmsUploadRateLimiter` + validasi *magic bytes*).
 - `GET|PUT|DELETE /api/cms/media*` — Manajemen Media Library, export & import (`media_read` / `media_write`).
 - `GET|POST|PUT|PATCH|DELETE /api/cms/home-blocks*` & `/api/cms/builder-presets*` — CRUD blok Page Builder lintas halaman, duplikasi, reorder, reset, & katalog preset (`homebuilder`).
 - `GET|POST|PUT|PATCH|DELETE /api/cms/partner-logos*` — CRUD & reorder logo mitra (`logos`).
+- `POST /api/cms/kerjasama/preview` — Pratinjau live CSV Kerjasama di CMS (`kerjasama`, dilindungi `kerjasamaProxyRateLimiter`).
 - `GET|POST|PUT|DELETE /api/cms/tarif-items*` — CRUD & reorder kategori tarif layanan dinamis (`tarif`).
 - `GET|POST|PUT|PATCH|DELETE /api/cms/magang-gallery*`, `/magang-positions*`, `/magang-applications*`, `GET /api/cms/magang-files/:id` — Manajemen magang & unduh lampiran pelamar (`magang`).
-- `GET|PUT /api/cms/settings` — Baca & simpan pengaturan situs, hero kerjasama, hero tarif (`settings`, `kerjasama`, `tarif`).
+- `GET|POST|PUT|DELETE /api/cms/nav-items*` (`/reorder`, `/reset`) — Manajemen Menu Header & Layanan dinamis (`settings`).
+- `GET|PUT /api/cms/settings` — Baca & simpan pengaturan situs, branding, SEO, footer, hero kerjasama, hero tarif (`settings`, `kerjasama`, `tarif`).
+- `GET /api/cms/backup/sql/info` & `GET /api/cms/backup/sql` — Informasi ukuran tabel & unduh dump MariaDB `.SQL` (`users` atau `settings`; opsi `includeAuth=1` khusus `super_admin`).
+- `GET|DELETE /api/cms/login-logs*` (`/export`, `/clear`) — Audit percobaan login (`users` atau `settings`).
+- `GET|DELETE /api/cms/activity-logs*` (`/export`, `/clear`) — Audit aktivitas CMS (`users` atau `settings`).
+- `GET|DELETE /api/cms/api-logs*` (`/summary`, `/export`, `/clear`) — Audit & analitik request API (`users` atau `settings`).
 
 ---
 
 ## 9. Rencana Pengembangan Ke Depan (Roadmap)
 
-Berikut rekomendasi pengembangan bertahap untuk meningkatkan kapabilitas operasional PTN BLU, tata kelola redaksi, dan keandalan sistem:
+Berikut status dan rekomendasi pengembangan bertahap untuk meningkatkan kapabilitas operasional PTN BLU, tata kelola redaksi, dan keandalan sistem:
 
-### Fase 1 — Tata Kelola Redaksi & Keamanan Operasional (Jangka Pendek)
+### Fase 1 — Tata Kelola Redaksi & Keamanan Operasional
 
-1. **Audit Log Aktivitas CMS**: Mencatat setiap perubahan penting (siapa yang menerbitkan berita, mengubah tarif, menghapus blok Page Builder, atau mengunduh berkas pendaftar magang) beserta timestamp di tabel `cms_audit_logs`.
-2. **Alur Persetujuan Redaksi (Draft -> Review -> Publish)**: Memberi opsi agar _Editor Berita_ mengajukan draft untuk ditinjau terlebih dahulu oleh _Admin/Super Admin_ sebelum tayang ke publik.
-3. **Penjadwalan Terbit Otomatis (_Scheduled Publishing_)**: Menambahkan kolom `published_at` pada berita sehingga rilis berita kelembagaan dapat dijadwalkan tayang otomatis pada jam tertentu.
-4. **Pembatasan Rate Limiting & Proteksi Brute-Force**: Menambahkan pembatas permintaan khusus pada `/api/auth/*` dan `/api/public/magang/apply` untuk mencegah spam.
+1. ~~**Audit Log Aktivitas CMS**~~ ✅ **Sudah Diimplementasikan (`v1.0.0`)**: Pencatatan login (`cms_login_logs`), aktivitas CMS (`cms_activity_logs`), dan trafik API beserta deteksi anomali (`cms_api_request_logs`) lengkap dengan ekspor CSV/JSON.
+2. ~~**Pembatasan Rate Limiting & Proteksi Brute-Force**~~ ✅ **Sudah Diimplementasikan (`v1.0.0`)**: Rate limiter in-memory pada endpoint autentikasi, upload CMS, pendaftaran magang, dan proxy CSV Kerjasama beserta validasi _magic bytes_ dan header keamanan CSP.
+3. **Alur Persetujuan Redaksi (Draft -> Review -> Publish)**: Memberi opsi agar _Editor Berita_ mengajukan draft untuk ditinjau terlebih dahulu oleh _Admin/Super Admin_ sebelum tayang ke publik.
+4. **Penjadwalan Terbit Otomatis (_Scheduled Publishing_)**: Menambahkan kolom `published_at` pada berita sehingga rilis berita kelembagaan dapat dijadwalkan tayang otomatis pada jam tertentu.
 
-### Fase 2 — Digitalisasi Layanan & Transparansi BLU (Jangka Menengah)
+### Fase 2 — Digitalisasi Layanan & Transparansi BLU
 
 1. **Sistem Booking / Reservasi Sewa Aset Online**: Kalender ketersediaan ruang (Aula, Ruang Theater, Lapangan, Ruang Rapat, dan fasilitas lainnya) yang terintegrasi pengajuan peminjaman serta estimasi biaya otomatis dari modul Tarif Layanan.
 2. **Notifikasi Otomatis Pendaftar Magang (Email / WhatsApp Gateway)**: Mengirimkan pesan konfirmasi otomatis beserta kode registrasi saat mahasiswa mendaftar, dan pemberitahuan ketika status lamaran berubah menjadi _Ditinjau_ / _Diterima_.
 3. **Integrasi Pembayaran Non-Tunai PTN BLU (Virtual Account / QRIS)**: Mendukung penerbitan kode tagihan dan verifikasi pembayaran sewa aset atau layanan komersial lainnya secara terpusat.
 4. **Dukungan Multi-Bahasa (Indonesia & Inggris)**: Penambahan switcher bahasa `ID / EN` untuk mendukung program internasionalisasi universitas dan mitra luar negeri.
 
-### Fase 3 — Performa Infrastruktur & Otomatisasi Kualitas (Jangka Panjang)
+### Fase 3 — Performa Infrastruktur & Otomatisasi Kualitas
 
-1. **Optimasi Media Otomatis (WebP Compression & Object Storage S3/MinIO)**: Mengonversi foto upload otomatis menjadi WebP berukuran terkompresi dan memisahkan penyimpanan biner besar (`LONGBLOB`) ke Object Storage / CDN agar beban database tetap ringan.
+1. **Object Storage S3/MinIO & CDN** _(Kompresi gambar otomatis di sisi klien + konversi WebP sudah diimplementasikan pada `v1.0.0` via `src/lib/imageCompression.ts`)_: Memisahkan penyimpanan biner besar (`LONGBLOB`) ke Object Storage / CDN agar beban database tetap ringan.
 2. **Pencarian Global & Statistik Kunjungan Internal**: Kotak pencarian terpadu (Berita, Tarif Layanan, Kerjasama, Magang) serta analitik ringan jumlah pembaca artikel dan unduhan dokumen tarif tanpa pelacak eksternal invasif.
 3. **Automated Testing & CI/CD Pipeline**: Penambahan unit/integration test API (Vitest + Supertest) dan E2E test (Playwright) pada alur login RBAC, Page Builder, dan pendaftaran magang sebelum proses deployment.
